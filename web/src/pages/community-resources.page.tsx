@@ -3,7 +3,7 @@ import { LoaderCircle, Upload } from "lucide-react";
 import { useState, useCallback } from "react";
 import { Link, useParams } from "react-router";
 import { communitiesApi } from "../api/communities.api";
-import { resourcesApi } from "../api/resources.api";
+import { openResourceDownload } from "../api/resources.api";
 import { CategoryFilter } from "../components/category-filter";
 import { ResourceGrid } from "../components/resource-grid";
 import { SearchBar } from "../components/search-bar";
@@ -36,12 +36,11 @@ export function CommunityResourcesPage() {
   const allTags = [...new Set(allResources.flatMap((r) => r.tags))];
 
   const downloadMutation = useMutation({
-    mutationFn: (resourceId: string) => resourcesApi.download(resourceId)
+    mutationFn: openResourceDownload
   });
 
   const handleDownload = useCallback(
     (resource: Resource) => {
-      if (resource.fileUrl) window.open(resource.fileUrl, "_blank");
       downloadMutation.mutate(resource._id);
     },
     [downloadMutation]

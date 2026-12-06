@@ -16,6 +16,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 import { communityRepository } from "../src/repositories/community.repository.js";
+import { userRepository } from "../src/repositories/user.repository.js";
 
 // ── Mocks ───────────────────────────────────────────────────────────────────
 
@@ -46,6 +47,12 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    env.ACADEMIC_VAULT_COMMUNITY_ID = "";
+    vi.spyOn(communityRepository, "findById").mockImplementation(async (id) => ({
+      _id: id, status: "ACTIVE", slug: "community-fixture", visibility: "PUBLIC"
+    } as Awaited<ReturnType<typeof communityRepository.findById>>));
+    vi.spyOn(userRepository, "findById").mockResolvedValue({ status: "ACTIVE" } as Awaited<ReturnType<typeof userRepository.findById>>);
+    vi.spyOn(UploadSession, "updateOne").mockResolvedValue({ acknowledged: true, modifiedCount: 1, matchedCount: 1, upsertedCount: 0, upsertedId: null });
     (env as any).STORAGE_MODE = "LOCAL";
     (env as any).S3_BUCKET = undefined;
     (env as any).S3_ACCESS_KEY = undefined;
@@ -121,8 +128,9 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
     });
 
     it("resolves community slug to ObjectId when initiating upload with slug (e.g. campus-vault)", async () => {
-      vi.spyOn(communityRepository, "findBySlug").mockResolvedValue({
-        _id: { toString: () => "507f1f77bcf86cd799439011" }
+      env.ACADEMIC_VAULT_COMMUNITY_ID = "507f1f77bcf86cd799439011";
+      vi.spyOn(communityRepository, "findById").mockResolvedValue({
+        _id: { toString: () => "507f1f77bcf86cd799439011" }, status: "ACTIVE", slug: "campus-vault", visibility: "PUBLIC"
       } as any);
 
       mockMemberRepo.findMembership.mockResolvedValue({
@@ -153,7 +161,8 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
       });
 
       expect(result.sessionId).toBe("session-789");
-      expect(communityRepository.findBySlug).toHaveBeenCalledWith("campus-vault");
+      expect(communityRepository.findById).toHaveBeenCalledWith(env.ACADEMIC_VAULT_COMMUNITY_ID);
+      expect(UploadSession.create).toHaveBeenCalledWith(expect.objectContaining({ communityId: env.ACADEMIC_VAULT_COMMUNITY_ID }));
     });
 
 
@@ -252,7 +261,9 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
         _id: "607f1f77bcf86cd799439011",
         uploadId: "local-upload-12345",
         userId: { toString: () => "user-456" },
-        status: "IN_PROGRESS"
+        status: "IN_PROGRESS",
+        totalParts: 2,
+        expiresAt: new Date(Date.now() + 3600000)
       } as any);
 
       vi.spyOn(storageService, "saveLocalPart").mockResolvedValue('"etag-1"');
@@ -266,6 +277,8 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
   describe("ResourceService — Complete Upload", () => {
     it("completes upload, updates session status, and creates Resource", async () => {
       const saveSpy = vi.fn().mockResolvedValue(true);
+      mockMemberRepo.findMembership.mockResolvedValue({ status: "ACTIVE", role: "MEMBER" });
+      vi.spyOn(storageService, "completeMultipartUpload").mockResolvedValue({ fileUrl: "/uploads/resources/file.pdf", contentHash: "fixture-hash" });
 
       vi.spyOn(UploadSession, "findById").mockResolvedValue({
         _id: "session-789",
@@ -356,20 +369,18 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
 
   describe("ResourceService — Abort Upload", () => {
     it("aborts active upload session and cleans up", async () => {
-      const saveSpy = vi.fn().mockResolvedValue(true);
-
       vi.spyOn(UploadSession, "findById").mockResolvedValue({
         _id: "session-789",
         userId: { toString: () => "user-456" },
         status: "IN_PROGRESS",
         s3Key: "uploads/507f1f77bcf86cd799439011/file.pdf",
-        uploadId: "local-123",
-        save: saveSpy
+        uploadId: "local-123"
       } as any);
 
       await resourceService.abortUpload("session-789", "user-456");
 
-      expect(saveSpy).toHaveBeenCalled();
+      expect(UploadSession.updateOne).toHaveBeenCalledWith(expect.objectContaining({ _id: "session-789", userId: "user-456" }),
+        { $set: { status: "ABORTED" } });
     });
 
     it("rejects non-owner abort attempt with 403", async () => {
@@ -560,6 +571,7 @@ describe("Smart Cloud Upload Engine — Unit Tests", () => {
     it("generates presigned preview URL for unconverted cloud resources", async () => {
       const mockStorage = {
         isCloudActive: () => true,
+        extractCloudKey: vi.fn(() => "vault/paper.pdf"),
         generatePresignedPreviewUrl: vi.fn().mockResolvedValue("https://signed-preview-url.com")
       };
 
@@ -653,7 +665,7 @@ const runLiveTest =
       });
       expect(putRes.ok).toBe(true);
 
-      let etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
+      const etag = putRes.headers.get("etag") || putRes.headers.get("ETag");
       expect(etag).toBeDefined();
       let formattedEtag = etag!.trim();
       if (!formattedEtag.startsWith('"')) formattedEtag = `"${formattedEtag}`;

@@ -25,9 +25,8 @@ import {
   Download,
   Info
 } from "lucide-react";
-import { apiClient } from "../../api/client";
 import axios from "axios";
-import { tokenService } from "../../services/token.service";
+import { resourceFileUrl, resourcesApi } from "../../api/resources.api";
 import type { VaultResource } from "./ResourceCard";
 import { PdfDocumentViewer, type SearchMatch } from "./PdfDocumentViewer";
 
@@ -110,7 +109,6 @@ export function DocumentContentRenderer({
   const [fileBlobUrl, setFileBlobUrl] = useState<string | null>(null);
   const [pdfArrayBuffer, setPdfArrayBuffer] = useState<ArrayBuffer | null>(null);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [authToken, setAuthToken] = useState<string | null>(null);
   const pdfUrlRef = useRef<string | null>(null);
 
   const handlePdfFallback = useCallback(async () => {
@@ -118,19 +116,8 @@ export function DocumentContentRenderer({
     if (!fallbackUrl) return;
     try {
       setLoading(true);
-      const isExternalCloud =
-        (fallbackUrl.startsWith("http://") || fallbackUrl.startsWith("https://")) &&
-        (typeof window === "undefined" || !fallbackUrl.includes(window.location.host));
-      let buffer: ArrayBuffer;
-      if (isExternalCloud) {
-        const resp = await fetch(fallbackUrl);
-        if (!resp.ok) throw new Error(`HTTP error ${resp.status}`);
-        buffer = await resp.arrayBuffer();
-      } else {
-        const res = await apiClient.get(fallbackUrl, { responseType: "arraybuffer" });
-        buffer = res.data as ArrayBuffer;
-      }
-      setPdfArrayBuffer(buffer);
+      const { data } = await axios.get<ArrayBuffer>(fallbackUrl, { responseType: "arraybuffer" });
+      setPdfArrayBuffer(data);
       setPdfUrl(null);
     } catch (err: any) {
       setError(err?.message || "Failed to download document via fallback.");
@@ -267,32 +254,8 @@ export function DocumentContentRenderer({
       setError(null);
 
       try {
-        // 1. Fetch preview URL or download URL via authenticated API
-        let targetUrl = resource.fileUrl;
-        let isConvertedPreview = false;
-
-        try {
-          const previewRes = await apiClient.get<{ data: { previewUrl: string; isConvertedPdf: boolean } }>(
-            `/api/resources/${resource.id}/preview-url`
-          );
-          if (previewRes.data?.data?.previewUrl) {
-            targetUrl = previewRes.data.data.previewUrl;
-            isConvertedPreview = previewRes.data.data.isConvertedPdf;
-          }
-        } catch {
-          if (!targetUrl || targetUrl === "#" || targetUrl.startsWith("/uploads/") || targetUrl.includes("/api/")) {
-            try {
-              const urlInfo = await apiClient.get<{ data: { downloadUrl: string } }>(
-                `/api/resources/${resource.id}/download-url`
-              );
-              if (urlInfo.data?.data?.downloadUrl) {
-                targetUrl = urlInfo.data.data.downloadUrl;
-              }
-            } catch {
-              // fallback
-            }
-          }
-        }
+        const { previewUrl, isConvertedPdf: isConvertedPreview } = await resourcesApi.getPreviewUrl(resource.id);
+        const targetUrl = resourceFileUrl(previewUrl);
 
         if (!targetUrl || targetUrl === "#") {
           throw new Error("No preview or download URL available for this resource.");
@@ -316,8 +279,6 @@ export function DocumentContentRenderer({
         // Fast path for PDFs: use authenticated HTTP Range streaming via PDF.js without downloading entire ArrayBuffer
         if (isPdf && !pdfArrayBuffer) {
           setContentType("pdf");
-          const token = tokenService.get();
-          setAuthToken(token);
           setPdfUrl(targetUrl);
           pdfUrlRef.current = targetUrl;
           loadedResourceIdRef.current = resource.id;
@@ -327,13 +288,7 @@ export function DocumentContentRenderer({
 
         // Fetch ArrayBuffer for client-side parsers (or fallback mode)
         if (isPdf || isDocx || isPptx || isXlsx || isIpynb || isCodeText || isZip) {
-          const isExternal =
-            (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) &&
-            (typeof window === "undefined" || !targetUrl.includes(window.location.host));
-          const response = isExternal
-            ? await axios.get(targetUrl, { responseType: "arraybuffer" })
-            : await apiClient.get(targetUrl, { responseType: "arraybuffer" });
-          const arrayBuffer = response.data as ArrayBuffer;
+          const { data: arrayBuffer } = await axios.get<ArrayBuffer>(targetUrl, { responseType: "arraybuffer" });
 
           if (!isMounted) return;
 
@@ -630,7 +585,6 @@ export function DocumentContentRenderer({
       return (
         <PdfDocumentViewer
           pdfUrl={pdfUrl}
-          authToken={authToken}
           arrayBuffer={pdfArrayBuffer}
           fitMode={fitMode || "page"}
           zoomLevel={zoomLevel}

@@ -7,9 +7,11 @@ import { connectDatabase, disconnectDatabase } from "../src/config/database.js";
 import { User } from "../src/models/user.model.js";
 import { streamService } from "../src/services/stream.service.js";
 import { toStreamUserId, fromStreamUserId } from "../src/utils/stream-id.js";
+import { fixtureStreamKey, installOfflineStream } from "./helpers/offline-stream.js";
 
 let mongo: MongoMemoryServer;
 let server: HttpServer;
+let fixture: ReturnType<typeof installOfflineStream>;
 
 const userData = {
   fullName: "Vikram Reddy",
@@ -21,6 +23,7 @@ const userData = {
 };
 
 beforeAll(async () => {
+  fixture = installOfflineStream();
   mongo = await MongoMemoryServer.create({
     instance: { launchTimeout: 120000 }
   });
@@ -34,6 +37,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+  fixture?.restore();
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -90,7 +94,7 @@ describe("Stream Chat Backend Integration (Phase 1)", () => {
       expect(tokenRes.status).toBe(200);
       expect(tokenRes.body.success).toBe(true);
       expect(tokenRes.body.data.token).toBeDefined();
-      expect(tokenRes.body.data.apiKey).toBe("53gz42z8uzan");
+      expect(tokenRes.body.data.apiKey).toBe(fixtureStreamKey);
       expect(tokenRes.body.data.user.id).toMatch(/^studyconnect_/);
       expect(tokenRes.body.data.user.name).toBe("Vikram Reddy");
       expect(tokenRes.body.data.user.department).toBe("Computer Science");

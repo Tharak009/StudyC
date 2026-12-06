@@ -4,15 +4,19 @@ import {
   Share2,
   X,
   Search,
-  MessageSquare,
   Hash,
   Check,
   Loader2,
-  Send,
-  Users
+  Send
 } from "lucide-react";
 import type { LocalMessage, StreamChat, Channel as StreamChannel } from "stream-chat";
 import { useToastStore } from "../../../store/toast.store";
+import {
+  ACADEMIC_MODERATION_REJECTION_NOTICE,
+  isAcademicModerationRejection,
+  isStreamModerationRejection,
+  STREAM_MODERATION_REJECTION_NOTICE
+} from "../../../utils/stream-moderation-response";
 
 export interface ForwardMessageModalProps {
   isOpen: boolean;
@@ -44,7 +48,12 @@ export function ForwardMessageModal({
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
+  const [forwardedCount, setForwardedCount] = useState(0);
   const { addToast } = useToastStore();
+
+  useEffect(() => {
+    setForwardedCount(0);
+  }, [messages]);
 
   // Load available DM and Community channels
   useEffect(() => {
@@ -67,7 +76,8 @@ export function ForwardMessageModal({
         const items: DestinationItem[] = channels.flatMap((chan) => {
           if (!chan.id) return [];
           const isDM = chan.type === "messaging";
-          let name = (chan.data as any)?.name as string;
+          const channelData = chan.data as { name?: string; communityName?: string } | undefined;
+          let name = channelData?.name;
           let avatar: string | undefined = undefined;
           let subtitle = "";
 
@@ -76,10 +86,11 @@ export function ForwardMessageModal({
             const peer = members.find((m) => m.user_id !== client.userID) || members[0];
             name = (peer?.user?.name as string) || "Classmate";
             avatar = peer?.user?.image as string;
-            subtitle = ((peer?.user as any)?.department as string) || "Direct Message";
+            const peerUser = peer?.user as { department?: string } | undefined;
+            subtitle = peerUser?.department || "Direct Message";
           } else {
             name = name || chan.id;
-            subtitle = ((chan.data as any)?.communityName as string) || "Community Channel";
+            subtitle = channelData?.communityName || "Community Channel";
           }
 
           return [{
@@ -126,12 +137,13 @@ export function ForwardMessageModal({
 
     setSending(true);
     try {
-      for (const msg of messages) {
+      for (let index = forwardedCount; index < messages.length; index += 1) {
+        const msg = messages[index];
         const originalSenderName = msg.user?.name || "Classmate";
         const originalSenderAvatar = msg.user?.image;
         const originalSenderId = msg.user?.id || "";
 
-        await target.channel.sendMessage({
+        const response = await target.channel.sendMessage({
           text: msg.text || "",
           attachments: msg.attachments || [],
           forwarded: true,
@@ -140,7 +152,18 @@ export function ForwardMessageModal({
             name: originalSenderName,
             avatar: originalSenderAvatar
           }
-        } as any);
+        } as never);
+        if (isStreamModerationRejection(response)) {
+          setForwardedCount(index);
+          addToast(
+            `${isAcademicModerationRejection(response)
+              ? ACADEMIC_MODERATION_REJECTION_NOTICE
+              : STREAM_MODERATION_REJECTION_NOTICE}${index > 0 ? " Earlier messages in this forward were already sent." : ""}`,
+            "error"
+          );
+          return;
+        }
+        setForwardedCount(index + 1);
       }
 
       addToast(
@@ -151,9 +174,10 @@ export function ForwardMessageModal({
       );
 
       onForwardComplete?.();
+      setForwardedCount(0);
       onClose();
-    } catch (err: any) {
-      addToast(err?.message || "Failed to forward message", "error");
+    } catch (err: unknown) {
+      addToast(err instanceof Error ? err.message : "Failed to forward message", "error");
     } finally {
       setSending(false);
     }
@@ -240,7 +264,10 @@ export function ForwardMessageModal({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSelectedChannelId(item.id)}
+                    onClick={() => {
+                      if (selectedChannelId !== item.id) setForwardedCount(0);
+                      setSelectedChannelId(item.id);
+                    }}
                     className={`w-full flex items-center justify-between p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
                       isSelected
                         ? "bg-sky-50 dark:bg-sky-950/40 border-[#1E90FF] ring-1 ring-[#1E90FF]/30"

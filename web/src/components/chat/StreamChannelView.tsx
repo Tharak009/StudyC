@@ -76,6 +76,8 @@ import { usersApi } from "../../api/users.api";
 import { fromStreamUserId, toStreamUserId } from "../../utils/stream-id";
 import { useToastStore } from "../../store/toast.store";
 import type { ActivePeer } from "../dm/ConversationHeader";
+import { ErrorBoundary } from "../error-boundary";
+import { useStreamChat } from "../../hooks/useStreamChat";
 
 // Standard emoji mapping for reaction badges
 const REACTION_EMOJIS: Record<string, string> = {
@@ -145,10 +147,15 @@ function useMessageInteractions() {
 function StudyConnectMessageItem(props: Partial<MessageContextValue>) {
   const context = useMessageContext();
   const message = (props.message || context?.message) as LocalMessage | undefined;
-  if (!message) return null;
 
   const { client } = useChatContext();
-  const { retrySendMessage, openThread, jumpToMessage } = useChannelActionContext();
+  const {
+    retrySendMessage,
+    openThread,
+    jumpToMessage,
+    deleteMessage,
+    updateMessage
+  } = useChannelActionContext();
   const { channel } = useChannelStateContext();
   const {
     peer,
@@ -165,10 +172,73 @@ function StudyConnectMessageItem(props: Partial<MessageContextValue>) {
     openForwardModal
   } = useMessageInteractions();
 
-  // 1. Delete for Me Check (Local hide)
-  if (hiddenMessageIds.has(message.id)) {
-    return null;
-  }
+  // Categorize attachments
+  const imageAttachments: LightboxImage[] = useMemo(() => {
+    if (!message?.attachments || message.attachments.length === 0) return [];
+    return message.attachments
+      .filter(
+        (a) =>
+          a.type === "image" ||
+          Boolean(a.image_url) ||
+          (a.asset_url && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(a.asset_url))
+      )
+      .map((a) => ({
+        url: (a.image_url || a.asset_url) as string,
+        title: a.title || a.fallback,
+        fallback: a.fallback
+      }))
+      .filter((img) => Boolean(img.url));
+  }, [message?.attachments]);
+
+  const voiceAttachments = useMemo(() => {
+    if (!message?.attachments || message.attachments.length === 0) return [];
+    return message.attachments.filter(
+      (a) =>
+        a.type === "voice" ||
+        a.type === "audio" ||
+        a.mime_type?.startsWith("audio/") ||
+        (a.asset_url && /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(a.asset_url))
+    );
+  }, [message?.attachments]);
+
+  const fileAttachments = useMemo(() => {
+    if (!message?.attachments || message.attachments.length === 0) return [];
+    return message.attachments.filter((a) => {
+      const isImg =
+        a.type === "image" ||
+        Boolean(a.image_url) ||
+        (a.asset_url && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(a.asset_url));
+      const isVoice =
+        a.type === "voice" ||
+        a.type === "audio" ||
+        a.mime_type?.startsWith("audio/") ||
+        (a.asset_url && /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(a.asset_url));
+      return !isImg && !isVoice && (a.type === "file" || Boolean(a.asset_url));
+    });
+  }, [message?.attachments]);
+
+  const hasMedia =
+    imageAttachments.length > 0 ||
+    fileAttachments.length > 0 ||
+    voiceAttachments.length > 0;
+
+  // Single or multiple image gallery
+  const hasImages = imageAttachments.length > 0;
+
+  const pollAttachment = useMemo(() => {
+    return message?.attachments?.find((a) => a.type === "poll");
+  }, [message?.attachments]);
+
+  const studySessionAttachment = useMemo(() => {
+    return message?.attachments?.find((a) => a.type === "study_session");
+  }, [message?.attachments]);
+  const isStarred = useChatOrganizationStore((state) =>
+    message ? state.isMessageStarred(message.id) : false
+  );
+
+  // Keep every hook above these guards so temporary Stream state transitions
+  // (including deletion updates) never change this component's hook order.
+  if (!message || hiddenMessageIds.has(message.id)) return null;
 
   const isForwarded = Boolean((message as any).forwarded);
   const forwardedFrom = (message as any).forwarded_from as string | undefined;
@@ -209,67 +279,6 @@ function StudyConnectMessageItem(props: Partial<MessageContextValue>) {
         minute: "2-digit"
       })
     : "";
-
-  // Categorize attachments
-  const imageAttachments: LightboxImage[] = useMemo(() => {
-    if (!message.attachments || message.attachments.length === 0) return [];
-    return message.attachments
-      .filter(
-        (a) =>
-          a.type === "image" ||
-          Boolean(a.image_url) ||
-          (a.asset_url && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(a.asset_url))
-      )
-      .map((a) => ({
-        url: (a.image_url || a.asset_url) as string,
-        title: a.title || a.fallback,
-        fallback: a.fallback
-      }))
-      .filter((img) => Boolean(img.url));
-  }, [message.attachments]);
-
-  const voiceAttachments = useMemo(() => {
-    if (!message.attachments || message.attachments.length === 0) return [];
-    return message.attachments.filter(
-      (a) =>
-        a.type === "voice" ||
-        a.type === "audio" ||
-        a.mime_type?.startsWith("audio/") ||
-        (a.asset_url && /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(a.asset_url))
-    );
-  }, [message.attachments]);
-
-  const fileAttachments = useMemo(() => {
-    if (!message.attachments || message.attachments.length === 0) return [];
-    return message.attachments.filter((a) => {
-      const isImg =
-        a.type === "image" ||
-        Boolean(a.image_url) ||
-        (a.asset_url && /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(a.asset_url));
-      const isVoice =
-        a.type === "voice" ||
-        a.type === "audio" ||
-        a.mime_type?.startsWith("audio/") ||
-        (a.asset_url && /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(a.asset_url));
-      return !isImg && !isVoice && (a.type === "file" || Boolean(a.asset_url));
-    });
-  }, [message.attachments]);
-
-  const hasMedia =
-    imageAttachments.length > 0 ||
-    fileAttachments.length > 0 ||
-    voiceAttachments.length > 0;
-
-  // Single or multiple image gallery
-  const hasImages = imageAttachments.length > 0;
-
-  const pollAttachment = useMemo(() => {
-    return message.attachments?.find((a) => a.type === "poll");
-  }, [message.attachments]);
-
-  const studySessionAttachment = useMemo(() => {
-    return message.attachments?.find((a) => a.type === "study_session");
-  }, [message.attachments]);
 
   const callEvent = (message as any).call_event as CallEventData | undefined;
 
@@ -345,9 +354,6 @@ function StudyConnectMessageItem(props: Partial<MessageContextValue>) {
   const hasReactions = reactionEntries.length > 0;
   const isSelected = selectedMessageIds.has(message.id);
   const isHighlighted = highlightedMessageId === message.id;
-  const isStarred = useChatOrganizationStore((state) =>
-    state.isMessageStarred(message.id)
-  );
 
   return (
     <div
@@ -584,7 +590,8 @@ function StudyConnectMessageItem(props: Partial<MessageContextValue>) {
             onDeleteForMe={(msg) => hideMessageLocally(msg.id)}
             onDeleteForEveryone={async (msg) => {
               try {
-                await client.deleteMessage(msg.id, { hardDelete: false });
+                const deletedMessage = await deleteMessage(msg, { hardDelete: false });
+                updateMessage(deletedMessage);
               } catch (err) {
                 console.error("Failed to delete message for everyone:", err);
               }
@@ -739,6 +746,7 @@ function StreamChannelInner({
 }) {
   const { typing } = useTypingContext();
   const { client } = useChatContext();
+  const { deleteMessage, updateMessage } = useChannelActionContext();
   const {
     replyingTo,
     setReplyingTo,
@@ -1029,7 +1037,8 @@ function StreamChannelInner({
     );
     for (const msg of mySelected) {
       try {
-        await client.deleteMessage(msg.id, { hardDelete: false });
+        const deletedMessage = await deleteMessage(msg, { hardDelete: false });
+        updateMessage(deletedMessage);
       } catch (err) {
         console.error("Failed to soft-delete message:", err);
       }
@@ -1784,20 +1793,58 @@ export function StreamChannelView({
   isReadOnly = false,
   readOnlyNotice
 }: StreamChannelViewProps) {
+  const { client } = useChatContext("StreamChannelView");
+  const { connectionStatus, reconnect } = useStreamChat();
+
+  const reconnectPanel = (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+    >
+      <AlertCircle className="h-8 w-8 text-amber-500" />
+      <div>
+        <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+          Chat connection interrupted
+        </h2>
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          Reconnect to continue using this conversation.
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => void reconnect()}
+        disabled={connectionStatus === "connecting"}
+        className="inline-flex items-center gap-2 rounded-xl bg-[#1E90FF] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-600 disabled:cursor-wait disabled:opacity-60"
+      >
+        <RotateCcw size={14} className={connectionStatus === "connecting" ? "animate-spin" : ""} />
+        {connectionStatus === "connecting" ? "Reconnecting…" : "Reconnect chat"}
+      </button>
+    </div>
+  );
+
+  if (connectionStatus !== "connected" || !client.userID) {
+    return reconnectPanel;
+  }
+
   return (
-    <Channel channel={channel}>
-      <StreamChannelWrapper
-        channel={channel}
-        channelName={channelName}
-        isDM={isDM}
-        peer={peer}
-        communityName={communityName}
-        targetMessageId={targetMessageId}
-        onBack={onBack}
-        headerActions={headerActions}
-        isReadOnly={isReadOnly}
-        readOnlyNotice={readOnlyNotice}
-      />
-    </Channel>
+    <ErrorBoundary
+      key={`${connectionStatus}:${client.userID}`}
+    >
+      <Channel channel={channel}>
+        <StreamChannelWrapper
+          channel={channel}
+          channelName={channelName}
+          isDM={isDM}
+          peer={peer}
+          communityName={communityName}
+          targetMessageId={targetMessageId}
+          onBack={onBack}
+          headerActions={headerActions}
+          isReadOnly={isReadOnly}
+          readOnlyNotice={readOnlyNotice}
+        />
+      </Channel>
+    </ErrorBoundary>
   );
 }

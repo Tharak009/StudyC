@@ -6,6 +6,7 @@
   "main": "dist/src/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "dev:webhook-proxy": "tsx src/scripts/start-stream-webhook-proxy.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/server.js",
     "seed": "tsx src/scripts/seed.ts",

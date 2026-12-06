@@ -37,6 +37,34 @@ export class CommunityController {
     response.json(new ApiResponse(200, community, "Community retrieved"));
   }
 
+  async academicPolicy(request: Request, response: Response) {
+    const policy = await communityService.getAcademicPolicy(
+      param(request, "id"),
+      request.user!.id,
+      request.user!.role
+    );
+    response.json(new ApiResponse(200, policy, "Academic policy retrieved"));
+  }
+
+  async academicModerationSettings(request: Request, response: Response) {
+    const settings = await communityService.getAcademicModerationSettings(
+      param(request, "id"),
+      request.user!.id,
+      request.user!.role
+    );
+    response.json(new ApiResponse(200, settings, "Academic moderation settings retrieved"));
+  }
+
+  async updateAcademicModerationSettings(request: Request, response: Response) {
+    const settings = await communityService.updateAcademicModerationSettings(
+      param(request, "id"),
+      request.user!.id,
+      request.user!.role,
+      request.validated?.body as { enabled?: boolean; subject?: string; permittedTopics?: string[] }
+    );
+    response.json(new ApiResponse(200, settings, "Academic moderation settings updated"));
+  }
+
   async update(request: Request, response: Response) {
     const community = await communityService.update(
       param(request, "id"),

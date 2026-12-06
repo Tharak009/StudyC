@@ -44,6 +44,7 @@ import { UnifiedWorkspaceLayout } from "./components/layout/unified-workspace-la
 import { CallsPage } from "./pages/calls.page";
 import { MessagingProfileSettingsPage } from "./pages/messaging-profile-settings.page";
 import { StudyMeetingsPage } from "./pages/study-meetings.page";
+import { ExperimentalChatPage } from "./features/experimental-chat/ExperimentalChatPage";
 
 type Page = "home" | "login" | "register" | "dashboard" | "chat" | "admin" | "profile" | "direct-messages";
 
@@ -1152,6 +1153,8 @@ export function App() {
           {/* Protected Routes */}
           <Route element={<ProtectedRoute />}>
             <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/experimental/chat" element={<ExperimentalChatPage />} />
+            <Route path="/experimental/chat/new" element={<ExperimentalChatPage professional />} />
             <Route element={<UnifiedWorkspaceLayout />}>
             <Route path="/chat" element={<ChatPage />} />
             <Route path="/study-meetings" element={<StudyMeetingsPage />} />

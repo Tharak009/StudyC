@@ -1,7 +1,6 @@
 import { Schema, model, type HydratedDocument, type Model, type Types } from "mongoose";
 import {
   ALL_COMMUNITY_VISIBILITIES,
-  COMMUNITY_CATEGORIES,
   COMMUNITY_JOIN_POLICY,
   COMMUNITY_STATUS,
   COMMUNITY_TYPES,
@@ -51,6 +50,13 @@ export interface ICommunitySprintState {
   participants: string[];
 }
 
+/** Authoritative community-level scope for future server-side academic moderation. */
+export interface IAcademicModerationConfig {
+  enabled: boolean;
+  subject?: string;
+  permittedTopics: string[];
+}
+
 export interface ICommunity {
   name: string;
   slug: string;
@@ -72,6 +78,7 @@ export interface ICommunity {
   groupCount: number;
   announcementGroupId?: Types.ObjectId | string;
   channels: IChannel[];
+  academicModeration?: IAcademicModerationConfig;
   sprintState?: ICommunitySprintState;
   extensionPoints: {
     chatEnabled: boolean;
@@ -126,6 +133,30 @@ const channelSchema = new Schema<IChannel>(
   { _id: true }
 );
 
+const academicModerationSchema = new Schema<IAcademicModerationConfig>(
+  {
+    enabled: { type: Boolean, default: false },
+    subject: { type: String, trim: true, minlength: 1, maxlength: 120 },
+    permittedTopics: {
+      type: [{ type: String, trim: true, minlength: 1, maxlength: 60 }],
+      default: [],
+      validate: [
+        (values: string[]) => values.length <= 20,
+        "A maximum of 20 permitted topics is allowed"
+      ]
+    }
+  },
+  { _id: false, versionKey: false, strict: "throw" }
+);
+
+academicModerationSchema.path("permittedTopics").validate(
+  (values: string[]) => {
+    const normalized = values.map((value) => value.trim().toLocaleLowerCase());
+    return new Set(normalized).size === normalized.length;
+  },
+  "Permitted topics must be unique"
+);
+
 const communitySchema = new Schema<ICommunity, CommunityModel>(
   {
     name: { type: String, required: true, unique: true, trim: true, minlength: 3, maxlength: 50 },
@@ -170,6 +201,7 @@ const communitySchema = new Schema<ICommunity, CommunityModel>(
     groupCount: { type: Number, default: 0, min: 0 },
     announcementGroupId: { type: Schema.Types.ObjectId, ref: "CommunityGroup" },
     channels: { type: [channelSchema], default: [] },
+    academicModeration: { type: academicModerationSchema, default: undefined },
     sprintState: {
       isActive: { type: Boolean, default: false },
       durationMinutes: { type: Number, default: 25 },

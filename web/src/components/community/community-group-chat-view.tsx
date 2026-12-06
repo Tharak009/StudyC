@@ -22,6 +22,7 @@ import type { CommunityGroup } from "../../types/community-group";
 import { StreamChannelView } from "../chat/StreamChannelView";
 import { useStreamChat } from "../../hooks/useStreamChat";
 import { useAuthStore } from "../../store/auth.store";
+import { communitiesApi } from "../../api/communities.api";
 import { communityGroupsApi } from "../../api/community-groups.api";
 import { useToastStore } from "../../store/toast.store";
 import { ConfirmationDialog } from "../confirmation-dialog";
@@ -32,6 +33,22 @@ interface CommunityGroupChatViewProps {
   onBackToOverview?: () => void;
   onToggleChannels?: () => void;
 }
+
+const isStreamChannelReadDenied = (error: unknown): boolean => {
+  if (!error || typeof error !== "object") return false;
+  const streamError = error as {
+    code?: number | string;
+    StatusCode?: number;
+    status?: number;
+    statusCode?: number;
+    message?: string;
+  };
+  const isForbidden =
+    streamError.StatusCode === 403 ||
+    streamError.status === 403 ||
+    streamError.statusCode === 403;
+  return isForbidden && /ReadChannel|not allowed to perform action/i.test(streamError.message || "");
+};
 
 export function CommunityGroupChatView({
   community,
@@ -81,24 +98,54 @@ export function CommunityGroupChatView({
     }
   });
 
-  // Initialize or watch the deterministic Stream channel
+  // Initialize or watch the deterministic Stream channel only after the
+  // provider has finished connecting the authenticated user. The provider
+  // exposes its client before connectUser() completes, so client alone is not
+  // sufficient to safely call channel.watch().
   useEffect(() => {
-    if (!client || !group.streamChannelId) return;
-
     let isMounted = true;
-    setIsChannelLoading(true);
+    setChannel(null);
     setChannelError(null);
+
+    if (connectionStatus !== "connected" || !client?.userID) {
+      setIsChannelLoading(connectionStatus !== "error");
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    if (!group.streamChannelId) {
+      setChannelError("This group does not have a Stream channel configured.");
+      setIsChannelLoading(false);
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    setIsChannelLoading(true);
 
     const initChannel = async () => {
       try {
         const ch = client.channel("messaging", group.streamChannelId);
-        await ch.watch();
+        try {
+          await ch.watch();
+        } catch (watchError) {
+          // Repair stale Stream membership only for a user whose current
+          // community response confirms active membership. The backend reloads
+          // membership from MongoDB and syncs Stream; browser claims are not
+          // used to grant access. Retry this channel once after that sync.
+          if (!community.isMember || !isStreamChannelReadDenied(watchError)) {
+            throw watchError;
+          }
+          await communitiesApi.join(community._id);
+          await ch.watch();
+        }
         if (isMounted) {
           setChannel(ch);
           setIsChannelLoading(false);
         }
       } catch (err: any) {
-        console.error("Failed to watch community group channel:", err);
+        console.error("Failed to watch community group channel:", err?.message || err);
         if (isMounted) {
           setChannelError(
             err?.message || "Failed to connect to group chat channel."
@@ -113,21 +160,23 @@ export function CommunityGroupChatView({
     return () => {
       isMounted = false;
     };
-  }, [client, group.streamChannelId]);
+  }, [client, connectionStatus, group.streamChannelId]);
 
   return (
     <div className="community-group-chat flex min-w-0 w-full flex-1 flex-col h-full overflow-hidden bg-white dark:bg-[#0B1220]">
       {/* Main Chat Area + Sliding Info Drawer */}
       <div className="flex-1 flex min-w-0 overflow-hidden relative">
-        {connectionStatus === "error" ? (
+        {connectionStatus === "error" || connectionStatus === "disconnected" ? (
           <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
             <div className="max-w-md p-6 rounded-2xl border border-red-200 bg-red-50/50 dark:border-red-500/20 dark:bg-red-950/20 space-y-3">
               <AlertCircle className="w-8 h-8 text-red-500 mx-auto" />
               <h3 className="text-sm font-bold text-red-700 dark:text-red-400">
-                Chat Service Unavailable
+                {connectionStatus === "disconnected" ? "Chat connection interrupted" : "Chat Service Unavailable"}
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                {streamError || "Unable to connect to the Stream Chat service. Check network or server configuration."}
+                {connectionStatus === "disconnected"
+                  ? "Your chat connection ended. Reconnect to continue without reloading the page."
+                  : streamError || "Unable to connect to the Stream Chat service. Check network or server configuration."}
               </p>
               <button
                 type="button"
@@ -158,7 +207,7 @@ export function CommunityGroupChatView({
               </p>
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => void reconnect()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-500 transition-colors cursor-pointer"
               >
                 <RefreshCw size={12} />

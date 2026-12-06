@@ -118,6 +118,7 @@ The `StreamChatProvider` manages the complete connection lifecycle:
 
   await chatClient.connectUser(userData, tokenProvider);
   ```
+
   Stream's JavaScript SDK automatically invokes this callback before token expiration, refreshing the session seamlessly without user interruption or custom polling timers.
 - **Automatic Disconnect on Logout**:
   When `useAuthStore` detects user logout (`user === null`), `StreamChatProvider` immediately invokes `client.disconnectUser()` and resets connection state.
@@ -204,3 +205,54 @@ Whenever a user joins, leaves, or is promoted in a StudyConnect community:
 ### Subsequent Phases
 - **Phase 3 — Core Messaging Experience**: Message sending, delivery states, read receipts, reactions, replies/threads, editing, deletion, stars, pins, media uploads, voice messages.
 - **Phase 4 — Advanced Features & Final Deprecation**: Voice stage calling, message search, export, and deprecation of legacy custom chat models.
+
+## Before Message Send academic policy hook
+
+The backend exposes `POST /webhooks/stream/before-message-send`. The Stream provider must be configured separately with this full public HTTPS URL in the app setting `before_message_send_hook_url`; adding the route to StudyConnect does not enable it in Stream. The host must accept connections from Stream. The implementation reuses `STREAM_API_KEY` and the server-only `STREAM_API_SECRET`; no extra signing secret is required.
+
+The route is mounted before global Express JSON parsing and uses a route-specific `express.json` `verify` callback with a 256 KiB limit to copy the payload bytes before JSON decoding. The global parser remains active for ordinary API routes. Stream's installed Node SDK (`stream-chat` 9.54.0) `verifyAndParseWebhook(rawBody, signature)` verifies the `X-Signature` using the configured app secret and parses the provider payload. The SDK also handles gzip-compressed payloads; no parsed/re-serialized JSON is used for verification.
+
+Only regular user messages on current `community_group` messaging channels are in scope. The handler checks the signed channel metadata against an active, non-announcement `CommunityGroup` by group ID, community ID, and exact persisted Stream channel ID, then loads `Community.academicModeration`. DMs, meetings, announcement channels, legacy `community` channels, and unverified associations are passed through unchanged. Unverified associations are not assigned a guessed policy.
+
+The provider contract requires HTTP 200 for rejection and the body `{ "message": { "type": "error", "text": "…" } }`. `ALLOW` and `WARN_ALLOW` return an empty HTTP 200 and leave the message unchanged. `BLOCK` returns the structured error response. Invalid signatures return 401; malformed payloads return 400; oversized bodies return 413; internal lookup failures return 503. Stream documents that non-2xx responses and timeouts fail open for this hook, so those responses do not guarantee message rejection.
+
+| Webhook outcome | StudyConnect response | Effect on the send under Stream's documented contract |
+|---|---|---|
+| Enabled policy returns `BLOCK` | HTTP 200 with `{ "message": { "type": "error", "text": "…" } }` | Rejected before save/delivery |
+| `ALLOW`/`WARN_ALLOW`, disabled/missing policy, or channel association cannot be verified | Empty HTTP 200 | Accepted unchanged |
+| Missing/invalid signature, malformed JSON/event, or oversized body | HTTP 401/400/413 | Hook failure; Stream fails open for the message transaction |
+| MongoDB lookup or unexpected application failure | HTTP 503 | Hook failure; Stream fails open for the message transaction |
+| Endpoint unreachable, paused, or over timeout | No usable response | Stream fails open and may pause the hook until healthy |
+
+Stream's default per-attempt hook timeout is 1500 ms (2000 ms overall including its internal buffer). The supported setting `before_message_send_hook_attempt_timeout_ms` can raise the per-attempt budget to at most 5000 ms. Before Message Send uses one attempt in the send path. Stream may pause an unreachable hook and automatically resume it after health returns. For genuinely fail-closed behavior during outages, StudyConnect would need a trusted message relay and must prevent direct client sends through every alternate path; this repository phase does not implement that architecture.
+
+No provider dashboard setting or deployment is performed by this code change. Local tests exercise the SDK verifier, raw-byte capture callback, and response mapping with mocked persistence. They do not prove that a live Stream app is configured or that real provider delivery is rejected.
+
+Provider setup, when ready to activate:
+
+```ts
+await streamClient.updateAppSettings({
+  before_message_send_hook_url: "https://<public-api-host>/webhooks/stream/before-message-send",
+  // Optional: provider default is 1500 ms per attempt; valid override is 1–5000 ms.
+  before_message_send_hook_attempt_timeout_ms: 2000
+});
+```
+
+### Stream Cloud activation and verification checklist
+
+The Node/Express backend owns this route; the separate `backend-java/` runtime does not implement the webhook. The exact endpoint path is `POST /webhooks/stream/before-message-send`. Configure the app-level `before_message_send_hook_url` to `https://<public-api-host>/webhooks/stream/before-message-send` using Stream's supported app-settings API (or the corresponding Stream app setting). The host must be publicly reachable over HTTPS. Keep `STREAM_API_KEY` and `STREAM_API_SECRET` in the backend's server-side environment; never put the secret in the web client or the URL. Do not use localhost as the provider URL.
+
+When the backend is deployed and reachable, verify the setup in this order:
+
+1. Send a message through a current Study Circle group with moderation disabled; it should be accepted unchanged.
+2. Enable a valid policy for a test Study Circle. Send an ordinary academic question; it should be accepted.
+3. In that same enabled group, send a clear off-topic statement (for example, “Let's watch a movie!”) and an unrelated promotion; the sender should see Stream's send error and other members should not receive either message.
+4. Send a greeting/acknowledgement and an ambiguous short reply; both remain allowed by the conservative classifier.
+5. Send the same promotional text in a DM and a study-meeting chat; those channel types are outside this policy and remain unaffected.
+6. Check backend request telemetry without recording the request body, message text, signatures, or credentials. Confirm the endpoint is returning promptly and that the configured URL is enabled in the intended Stream app.
+
+The snippet above shows the exact setting key and public URL shape; `before_message_send_hook_attempt_timeout_ms` is optional, defaults to 1500 ms per attempt (2000 ms overall), and accepts 1–5000 ms. The send path makes one hook attempt. Stream fails open on hook 4xx/5xx responses, timeouts, or an unreachable/paused hook, so this feature does not provide strict fail-closed behavior. A local passing unit/HTTP test verifies StudyConnect code and its SDK signature boundary only; it does not prove Stream Cloud is configured or that real message delivery was rejected. A live-provider check requires a deployed HTTPS endpoint and a test Stream app. No deployment or provider setting is changed by this repository code.
+
+### Current enforcement gaps
+
+The handler evaluates regular user-authored messages passed through Stream's Before Message Send hook in verified current `community_group` channels. The classifier consumes text only. An attachment-only message is allowed by the classifier's invalid-text compatibility behavior; binary image/file contents are not inspected. File upload itself occurs separately from sending the message and is not moderated. The provider docs describe a before-send hook; StudyConnect's edit path uses `updateMessage`, and no separate edit-interception behavior has been verified, so edits must not be claimed as covered. Unknown or inconsistent group associations are passed through unchanged because no safe community policy can be selected. These behaviors are explicit bypass/coverage limits, not evidence that those contents were classified.

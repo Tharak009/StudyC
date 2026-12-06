@@ -1,6 +1,9 @@
 import type { UpdateQuery } from "mongoose";
 import { Resource, type IResource, type ResourceDocument } from "../models/resource.model.js";
 import { User } from "../models/user.model.js";
+import { Community } from "../models/community.model.js";
+import { COMMUNITY_STATUS } from "../constants/community.js";
+import { RESOURCE_VISIBILITY } from "../constants/resource.js";
 
 export interface CreateResourceData {
   title: string;
@@ -24,7 +27,8 @@ export interface CreateResourceData {
 }
 
 export interface ResourceListOptions {
-  communityId?: string;
+  communityId?: string | null;
+  discover?: { vaultId?: string };
   page: number;
   limit: number;
   search?: string;
@@ -56,8 +60,13 @@ export class ResourceRepository {
       .exec();
   }
 
+  findByLocalFileKey(key: string) {
+    return Resource.exists({ fileUrl: { $in: [`/uploads/${key}`, `uploads/${key}`, `/uploads/uploads/${key}`] } });
+  }
+
   async list({
     communityId,
+    discover,
     page = 1,
     limit = 20,
     search,
@@ -70,7 +79,15 @@ export class ResourceRepository {
     sort
   }: ResourceListOptions) {
     const filter: Record<string, unknown> = {};
-    if (communityId) filter.communityId = communityId;
+    if (communityId !== undefined) filter.communityId = communityId;
+    if (discover) {
+      const activeCommunities = await Community.distinct("_id", { status: COMMUNITY_STATUS.ACTIVE, isDeleted: { $ne: true } });
+      filter.$or = [
+        { communityId: null },
+        { visibility: RESOURCE_VISIBILITY.PUBLIC, communityId: { $in: activeCommunities } },
+        ...(discover.vaultId ? [{ communityId: discover.vaultId }] : [])
+      ];
+    }
 
     // 1. Department Filter & Normalization
     const deptVal = (department || dept || "").trim();

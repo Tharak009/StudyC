@@ -40,6 +40,19 @@ All community routes require `Authorization: Bearer <accessToken>`.
 | `DELETE` | `/api/communities/:id/members/:userId` | Owner/moderator member removal |
 | `POST` | `/api/communities/:id/moderators` | Owner-only moderator promotion |
 | `DELETE` | `/api/communities/:id/moderators/:userId` | Owner-only moderator demotion |
+| `GET` | `/api/communities/:id/academic-policy` | Read member-safe academic policy information |
+| `GET` | `/api/communities/:id/academic-moderation-settings` | Read settings as a community manager or platform admin |
+| `PATCH` | `/api/communities/:id/academic-moderation-settings` | Update settings as a community manager or platform admin |
+
+## Academic Moderation Settings (Phase 2)
+
+`academicModeration` is an optional embedded field on the existing community document. Missing configuration is treated as disabled and does not require a migration.
+
+The member-safe policy endpoint is available to active community members, the community owner, and platform administrators. It returns only the title, default explanation, enabled state, subject, and permitted topics. The general community details response omits the administrative settings object.
+
+The settings read/update endpoints are restricted to the community owner, an active community `OWNER` or `MODERATOR`, or a global `ADMIN`. A community manager's access is scoped to that community. Global `MODERATOR` and `COMMUNITY_ADMIN` roles do not grant cross-community settings access.
+
+Updates accept only these fields: `enabled` (boolean), `subject` (1–120 characters), and `permittedTopics` (up to 20 unique topics, 1–60 characters each). Topics are trimmed and case-insensitively deduplicated. Unrecognized fields are rejected. This settings API does not itself classify or block messages.
 
 ## Multipart Uploads
 

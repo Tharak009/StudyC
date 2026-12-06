@@ -213,25 +213,24 @@ export class StorageService {
         throw new ApiError(400, `Cloud multipart completion error: ${err?.message}`, [], "CLOUD_COMPLETE_FAILED");
       }
     } else {
+      const uploadsRoot = path.resolve(process.cwd(), env.UPLOAD_DIR);
+      const destination = path.resolve(uploadsRoot, key);
       try {
-        const uploadsRoot = path.resolve(process.cwd(), env.UPLOAD_DIR);
-        const destination = path.resolve(uploadsRoot, key);
         await fs.promises.mkdir(path.dirname(destination), { recursive: true });
 
         const tempDir = path.resolve(uploadsRoot, "temp-sessions", uploadId);
         const sorted = [...completedParts].sort((a, b) => a.partNumber - b.partNumber);
 
         const hash = createHash("sha256");
-        const writeStream = fs.createWriteStream(destination);
-        for (const part of sorted) {
-          const partPath = path.join(tempDir, `part-${part.partNumber}`);
-          if (fs.existsSync(partPath)) {
-            const data = await fs.promises.readFile(partPath);
-            hash.update(data);
-            writeStream.write(data);
+        async function* stagedParts() {
+          for (const part of sorted) {
+            for await (const chunk of fs.createReadStream(path.join(tempDir, `part-${part.partNumber}`))) {
+              hash.update(chunk as Buffer);
+              yield chunk;
+            }
           }
         }
-        writeStream.end();
+        await pipeline(Readable.from(stagedParts()), fs.createWriteStream(destination, { flags: "wx" }));
         const contentHash = hash.digest("hex");
 
         await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});

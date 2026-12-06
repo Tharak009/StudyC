@@ -16,3 +16,5 @@ export const RESOURCE_VISIBILITY = {
 } as const;
 
 export type ResourceVisibility = (typeof RESOURCE_VISIBILITY)[keyof typeof RESOURCE_VISIBILITY];
+
+export const ACADEMIC_VAULT_SLUG = "campus-vault";

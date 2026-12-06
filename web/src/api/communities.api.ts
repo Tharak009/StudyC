@@ -32,6 +32,20 @@ export interface CommunityFormPayload {
   bannerImage?: File;
 }
 
+export interface AcademicPolicy {
+  title: string;
+  description: string;
+  enabled: boolean;
+  subject: string;
+  permittedTopics: string[];
+}
+
+export interface AcademicModerationSettings {
+  enabled: boolean;
+  subject: string;
+  permittedTopics: string[];
+}
+
 const formFrom = (payload: CommunityFormPayload) => {
   const form = new FormData();
   form.append("name", payload.name);
@@ -51,6 +65,15 @@ export const communitiesApi = {
     (await apiClient.get<ApiResponse<PaginatedCommunities>>("/api/communities", { params })).data.data,
   details: async (id: string) =>
     (await apiClient.get<ApiResponse<Community>>(`/api/communities/${id}`)).data.data,
+  academicPolicy: async (id: string) =>
+    (await apiClient.get<ApiResponse<AcademicPolicy>>(`/api/communities/${id}/academic-policy`)).data.data,
+  academicModerationSettings: async (id: string) =>
+    (await apiClient.get<ApiResponse<AcademicModerationSettings>>(`/api/communities/${id}/academic-moderation-settings`)).data.data,
+  updateAcademicModerationSettings: async (id: string, settings: Partial<AcademicModerationSettings>) =>
+    (await apiClient.patch<ApiResponse<AcademicModerationSettings>>(
+      `/api/communities/${id}/academic-moderation-settings`,
+      settings
+    )).data.data,
   create: async (payload: CommunityFormPayload) =>
     (
       await apiClient.post<ApiResponse<Community>>("/api/communities", formFrom(payload), {

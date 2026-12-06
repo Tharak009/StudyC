@@ -8,6 +8,7 @@ import { User } from "../src/models/user.model.js";
 import { Community } from "../src/models/community.model.js";
 import { CommunityMember } from "../src/models/community-member.model.js";
 import { Block } from "../src/models/block.model.js";
+import { installOfflineStream } from "./helpers/offline-stream.js";
 import {
   toStreamDmChannelId,
   toStreamCommunityChannelId,
@@ -16,6 +17,7 @@ import {
 
 let mongo: MongoMemoryServer;
 let server: HttpServer;
+let fixture: ReturnType<typeof installOfflineStream>;
 
 const userAData = {
   fullName: "Aarav Singh",
@@ -36,6 +38,7 @@ const userBData = {
 };
 
 beforeAll(async () => {
+  fixture = installOfflineStream();
   mongo = await MongoMemoryServer.create({
     instance: { launchTimeout: 120000 }
   });
@@ -54,6 +57,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+  fixture?.restore();
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -185,12 +189,22 @@ describe("Stream Chat Phase 2: DM & Community Channel Architecture", () => {
   });
 
   describe("Community Channels API", () => {
+    it.each(["PRIVATE", "private", "INVITE_ONLY"] as const)("denies non-members before provisioning %s community channels", async (visibility) => {
+      const owner = await User.create(userAData);
+      const outsider = await request(app).post("/api/auth/register").send(userBData).expect(201);
+      const community = await Community.create({ name: "Restricted circle", slug: "restricted-circle", category: "SUBJECT", visibility, owner: owner.id });
+      fixture.transport.mockClear();
+      const response = await request(app).get(`/api/stream/communities/${community.id}/channels`)
+        .set("Authorization", `Bearer ${outsider.body.data.accessToken}`);
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe("MEMBERSHIP_REQUIRED");
+      expect(fixture.transport).not.toHaveBeenCalled();
+    });
+
     it("provisions 4 default channel tiers on GET /api/stream/communities/:id/channels", async () => {
       // Register user
       const reg = await request(app).post("/api/auth/register").send(userAData);
       const token = reg.body.data.accessToken;
-      const userId = reg.body.data.user._id;
-
       // Create a community
       const commRes = await request(app)
         .post("/api/communities")

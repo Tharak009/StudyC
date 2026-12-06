@@ -33,7 +33,7 @@ const resourceSchema = new Schema<IResource, ResourceModel>(
     title: { type: String, required: true, trim: true, maxlength: 200 },
     description: { type: String, trim: true, maxlength: 2000, default: "" },
     fileName: { type: String, required: true, trim: true },
-    fileUrl: { type: String, required: true },
+    fileUrl: { type: String, required: true, index: true },
     fileSize: { type: Number, required: true, min: 0 },
     fileType: { type: String, required: true },
     category: { type: String, enum: RESOURCE_CATEGORIES, required: true, index: true },

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { resourcesApi, type ResourceListParams } from "../api/resources.api";
+import { openResourceDownload, resourcesApi, type ResourceListParams } from "../api/resources.api";
 
 export function useCommunityResources(communityId: string | undefined, params: ResourceListParams) {
   return useInfiniteQuery({
@@ -67,7 +67,7 @@ export function useDeleteResource() {
 export function useDownloadResource() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (resourceId: string) => resourcesApi.download(resourceId),
+    mutationFn: openResourceDownload,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["resource"] });
     }

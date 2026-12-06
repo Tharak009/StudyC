@@ -17,6 +17,7 @@ import {
   type CommunityStatus
 } from "../constants/community.js";
 import { ROLES } from "../constants/roles.js";
+import { ACADEMIC_POLICY_TITLE, DEFAULT_ACADEMIC_POLICY_DESCRIPTION } from "../constants/academic-moderation.js";
 import { AdminLog } from "../models/admin-log.model.js";
 import type { CommunityDocument } from "../models/community.model.js";
 import {
@@ -122,6 +123,95 @@ export class CommunityService {
         .catch(() => {});
     }
     return this.withViewerState(community, viewerId);
+  }
+
+  async getAcademicPolicy(id: string, viewerId: string, viewerRole?: string) {
+    const community = await this.requireCommunity(id);
+    if (viewerRole !== ROLES.ADMIN) {
+      const isOwner = community.owner.toString() === viewerId;
+      if (!isOwner) await this.requireMembership(id, viewerId);
+    }
+    const settings = community.academicModeration;
+    return {
+      title: ACADEMIC_POLICY_TITLE,
+      description: DEFAULT_ACADEMIC_POLICY_DESCRIPTION,
+      enabled: settings?.enabled ?? false,
+      subject: settings?.subject ?? "",
+      permittedTopics: settings?.permittedTopics ?? []
+    };
+  }
+
+  async getAcademicModerationSettings(id: string, actorId: string, actorRole?: string) {
+    const community = await this.requireCommunity(id);
+    await this.assertAcademicModerationManager(community, actorId, actorRole);
+    return this.academicModerationSettings(community);
+  }
+
+  async updateAcademicModerationSettings(
+    id: string,
+    actorId: string,
+    actorRole: string | undefined,
+    input: { enabled?: boolean; subject?: string; permittedTopics?: string[] }
+  ) {
+    const community = await this.requireCommunity(id);
+    await this.assertAcademicModerationManager(community, actorId, actorRole);
+
+    const update: Record<string, unknown> = {};
+    if (input.enabled !== undefined) update["academicModeration.enabled"] = input.enabled;
+    if (input.subject !== undefined) update["academicModeration.subject"] = input.subject;
+    if (input.permittedTopics !== undefined) {
+      update["academicModeration.permittedTopics"] = input.permittedTopics;
+    }
+
+    const updated = await this.communities.updateById(id, { $set: update });
+    if (!updated) throw new ApiError(404, "Community not found", [], "COMMUNITY_NOT_FOUND");
+
+    // Match the existing community audit policy: record a bounded field summary
+    // after persistence, while keeping audit storage failures non-blocking.
+    try {
+      await AdminLog.create({
+        adminId: new Types.ObjectId(actorId),
+        action: "UPDATE_ACADEMIC_MODERATION_SETTINGS",
+        targetType: "Community",
+        targetId: id,
+        details: { changedFields: Object.keys(input) }
+      });
+    } catch {
+      // Existing community AdminLog writes are non-blocking.
+    }
+
+    return this.academicModerationSettings(updated);
+  }
+
+  private academicModerationSettings(community: CommunityDocument) {
+    return {
+      enabled: community.academicModeration?.enabled ?? false,
+      subject: community.academicModeration?.subject ?? "",
+      permittedTopics: community.academicModeration?.permittedTopics ?? []
+    };
+  }
+
+  private async assertAcademicModerationManager(
+    community: CommunityDocument,
+    actorId: string,
+    actorRole?: string
+  ) {
+    if (actorRole === ROLES.ADMIN) return;
+
+    const isOwner = community.owner.toString() === actorId ||
+      (community.owner as any)?._id?.toString() === actorId;
+    if (isOwner) return;
+
+    const membership = await this.members.findMembership(community._id.toString(), actorId);
+    if (
+      membership &&
+      isActiveMember(membership.status) &&
+      (membership.role === COMMUNITY_ROLES.OWNER || membership.role === COMMUNITY_ROLES.MODERATOR)
+    ) {
+      return;
+    }
+
+    throw new ApiError(403, "Owner or moderator permissions are required", [], "FORBIDDEN");
   }
 
   async update(
@@ -978,6 +1068,8 @@ export class CommunityService {
     const isMember = Boolean(isActiveMember(membershipStatus));
 
     const json = community.toJSON();
+    // Administrative moderation fields are served only by the scoped settings API.
+    delete (json as Record<string, unknown>).academicModeration;
     const ownerId = community.owner
       ? (community.owner as any)._id
         ? (community.owner as any)._id.toString()

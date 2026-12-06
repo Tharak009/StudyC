@@ -14,7 +14,6 @@ import {
   Mic,
   Ban,
   Clock,
-  ShieldAlert,
   BarChart2,
   Timer,
   Sparkles
@@ -25,15 +24,16 @@ import {
   type PendingAttachment
 } from "./media/AttachmentPreviewBar";
 import { VoiceMessageRecorder } from "./media/VoiceMessageRecorder";
-import { AcademicRejectionBanner, type RejectionData } from "./AcademicRejectionBanner";
+import { AcademicRejectionBanner, AcademicServerRejectionBanner, type RejectionData } from "./AcademicRejectionBanner";
 import { academicClassifierService } from "../../services/academic-classifier.service";
+import { isAcademicModerationRejection, isStreamModerationRejection } from "../../utils/stream-moderation-response";
 import { CreatePollModal } from "./modals/CreatePollModal";
 import { StartStudySessionModal } from "./modals/StartStudySessionModal";
 
 interface StreamMessageComposerProps {
   channel: StreamChannel;
   placeholder?: string;
-  onSendMessage?: (text: string) => Promise<void>;
+  onSendMessage?: (text: string) => Promise<unknown>;
   disabled?: boolean;
   replyingTo?: LocalMessage | null;
   onCancelReply?: () => void;
@@ -63,6 +63,33 @@ const DANGEROUS_EXTENSIONS = new Set([
   ".com"
 ]);
 
+function getErrorMessage(error: unknown): string | undefined {
+  return error instanceof Error ? error.message : undefined;
+}
+
+function getSendFailureMessage(error: unknown): string {
+  if (!error || typeof error !== "object") {
+    return "Message could not be sent. Please try again.";
+  }
+  const value = error as {
+    code?: unknown;
+    status?: unknown;
+    response?: { status?: unknown; data?: { code?: unknown } };
+  };
+  const status = value.response?.status ?? value.status;
+  const code = value.response?.data?.code ?? value.code;
+  if (status === 401 || code === 40) {
+    return "Your chat session has expired. Sign in again, then retry your message.";
+  }
+  if (status === 403 || code === 17) {
+    return "You do not have permission to send messages in this channel.";
+  }
+  if (code === "ERR_NETWORK" || status === 0) {
+    return "Message could not be sent because the connection was interrupted. Check your connection and retry.";
+  }
+  return "Message could not be sent. Please try again.";
+}
+
 export function StreamMessageComposer({
   channel,
   placeholder,
@@ -89,6 +116,7 @@ export function StreamMessageComposer({
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [rejectionData, setRejectionData] = useState<RejectionData | null>(null);
+  const [serverModerationRejected, setServerModerationRejected] = useState<"academic" | "provider" | null>(null);
   const [strikeCount, setStrikeCount] = useState<number>(0);
   const [timeoutExpiry, setTimeoutExpiry] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
@@ -166,6 +194,10 @@ export function StreamMessageComposer({
     adjustTextareaHeight();
   }, [text, adjustTextareaHeight]);
 
+  useEffect(() => {
+    if (serverModerationRejected && !sending) textareaRef.current?.focus();
+  }, [serverModerationRejected, sending]);
+
   // Click outside to close attach menu
   useEffect(() => {
     if (!isAttachMenuOpen) return;
@@ -200,7 +232,9 @@ export function StreamMessageComposer({
         } else {
           localStorage.removeItem(draftStorageKey);
         }
-      } catch {}
+      } catch {
+        // Clipboard persistence is optional; the draft remains in the composer.
+      }
     }
 
     if (channel && newText.trim()) {
@@ -229,7 +263,7 @@ export function StreamMessageComposer({
         const axiosConfig = {
           signal: abortController.signal,
           timeout: 60000,
-          onUploadProgress: (progressEvent: any) => {
+          onUploadProgress: (progressEvent: { total?: number; loaded?: number }) => {
             const total = progressEvent.total || file.size || 1;
             const current = progressEvent.loaded || 0;
             const percent = Math.min(100, Math.round((current * 100) / total));
@@ -282,7 +316,7 @@ export function StreamMessageComposer({
               : att
           )
         );
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (abortController.signal.aborted) {
           return;
         }
@@ -293,7 +327,7 @@ export function StreamMessageComposer({
               ? {
                   ...att,
                   status: "error",
-                  errorMsg: err?.message || "Upload failed"
+                  errorMsg: getErrorMessage(err) || "Upload failed"
                 }
               : att
           )
@@ -435,10 +469,9 @@ export function StreamMessageComposer({
 
       if (replyingTo) onCancelReply?.();
       setIsRecordingVoice(false);
-    } catch (err: any) {
-      console.error("Failed to send voice message:", err);
+    } catch (err: unknown) {
       setValidationError(
-        err?.message || "Failed to send voice message. Please check connection and try again."
+        getErrorMessage(err) || "Failed to send voice message. Please check connection and try again."
       );
       throw err;
     }
@@ -459,13 +492,21 @@ export function StreamMessageComposer({
       return;
     }
 
-    // Strict Study Mode Evaluation
-    const chanData = (channel.data || {}) as any;
+    // Keep the existing client-only Strict Study Mode behavior for legacy
+    // channels. Study Circle groups use the verified server-side hook.
+    const chanData = (channel.data || {}) as {
+      isStrictStudyMode?: boolean;
+      category?: string;
+      academicContextTags?: string[];
+      strictnessThreshold?: number;
+      allowCodeSnippetsOnly?: boolean;
+      timeoutDurationMinutes?: number;
+    };
     const isStrictStudyMode = Boolean(
       chanData.isStrictStudyMode ?? (chanData.category === "focus")
     );
 
-    if (isStrictStudyMode && trimmed && !editingMessage) {
+    if (isStrictStudyMode && !communityId && trimmed && !editingMessage) {
       const evaluation = academicClassifierService.evaluateAcademicRelevance(trimmed, {
         isStrictStudyMode: true,
         academicContextTags: chanData.academicContextTags,
@@ -514,6 +555,8 @@ export function StreamMessageComposer({
     try {
       setSending(true);
       setRejectionData(null);
+      setServerModerationRejected(null);
+      setValidationError(null);
       channel.stopTyping().catch(() => {});
 
       if (editingMessage) {
@@ -549,20 +592,29 @@ export function StreamMessageComposer({
           });
 
         if (replyingTo) {
-          await channel.sendMessage({
+          const result = await channel.sendMessage({
             text: trimmed,
             attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined,
             quoted_message_id: replyingTo.id
           });
+          if (isStreamModerationRejection(result)) {
+            setServerModerationRejected(isAcademicModerationRejection(result) ? "academic" : "provider");
+            return;
+          }
           onCancelReply?.();
         } else {
+          let result: unknown;
           if (onSendMessage && attachmentsToSend.length === 0) {
-            await onSendMessage(trimmed);
+            result = await onSendMessage(trimmed);
           } else {
-            await channel.sendMessage({
+            result = await channel.sendMessage({
               text: trimmed,
               attachments: attachmentsToSend.length > 0 ? attachmentsToSend : undefined
             });
+          }
+          if (isStreamModerationRejection(result)) {
+            setServerModerationRejected(isAcademicModerationRejection(result) ? "academic" : "provider");
+            return;
           }
         }
 
@@ -574,15 +626,21 @@ export function StreamMessageComposer({
         setText("");
         try {
           localStorage.removeItem(draftStorageKey);
-        } catch {}
+        } catch {
+          // The message has already been sent; local draft cleanup is best effort.
+        }
       }
 
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
         textareaRef.current.focus();
       }
-    } catch (err) {
-      console.error("Failed to send message via Stream:", err);
+    } catch (error) {
+      if (isStreamModerationRejection(error)) {
+        setServerModerationRejected(isAcademicModerationRejection(error) ? "academic" : "provider");
+      } else {
+        setValidationError(getSendFailureMessage(error));
+      }
     } finally {
       setSending(false);
     }
@@ -621,7 +679,9 @@ export function StreamMessageComposer({
     if (!editingMessage) {
       try {
         localStorage.setItem(draftStorageKey, nextText);
-      } catch {}
+      } catch {
+        // Draft storage is optional when browser storage is unavailable.
+      }
     }
 
     setTimeout(() => {
@@ -703,6 +763,13 @@ export function StreamMessageComposer({
         />
       )}
 
+      {serverModerationRejected && (
+        <AcademicServerRejectionBanner
+          type={serverModerationRejected}
+          onDismiss={() => setServerModerationRejected(null)}
+        />
+      )}
+
       {/* Timeout banner */}
       {timeoutExpiry && Date.now() < timeoutExpiry && (
         <div className="flex items-center gap-2.5 p-3 mb-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-xs text-red-700 dark:text-red-300">
@@ -720,7 +787,7 @@ export function StreamMessageComposer({
 
       {/* Validation Error Toast */}
       {validationError && (
-        <div className="flex items-center justify-between px-3 py-1.5 mb-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
+        <div role="alert" aria-live="assertive" className="flex items-center justify-between px-3 py-1.5 mb-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
           <span>{validationError}</span>
           <button
             type="button"
@@ -739,7 +806,7 @@ export function StreamMessageComposer({
             <Reply size={14} className="text-[#005FFF] shrink-0" />
             <div className="min-w-0">
               <span className="font-semibold text-slate-900 dark:text-white mr-1.5">
-                Replying to {((replyingTo.user as any)?.name as string) || "Classmate"}
+                Replying to {replyingTo.user?.name || "Classmate"}
               </span>
               <span className="text-slate-500 dark:text-slate-400 truncate inline-block max-w-xs sm:max-w-md align-bottom">
                 {replyingTo.text ||

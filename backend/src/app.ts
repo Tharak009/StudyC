@@ -16,6 +16,9 @@ import {
 import { apiLimiter } from "./middlewares/rate-limit.middleware.js";
 import { sanitizeInput } from "./middlewares/sanitize.middleware.js";
 import { apiRouter } from "./routes/index.js";
+import { streamWebhookRouter } from "./routes/stream-webhook.routes.js";
+import { protectResourceFiles } from "./middlewares/resource-file.middleware.js";
+import { RESOURCE_FILE_TOKEN } from "./utils/resource-file-access.js";
 
 export const createApp = () => {
   const app = express();
@@ -24,6 +27,9 @@ export const createApp = () => {
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(cors(corsOptions));
+  // Stream signs the unparsed webhook payload. This route must precede JSON,
+  // sanitization, and ordinary API middleware; all other routes keep JSON parsing.
+  app.use("/webhooks/stream", streamWebhookRouter);
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
   app.use(cookieParser());
@@ -36,7 +42,7 @@ export const createApp = () => {
     const raw = expressRequest.originalUrl || expressRequest.url || "/";
     try {
       const parsed = new URL(raw, "http://studyconnect.local");
-      for (const key of ["invite", "inviteCode"]) if (parsed.searchParams.has(key)) parsed.searchParams.set(key, "[REDACTED]");
+      for (const key of ["invite", "inviteCode", RESOURCE_FILE_TOKEN]) if (parsed.searchParams.has(key)) parsed.searchParams.set(key, "[REDACTED]");
       return `${parsed.pathname}${parsed.search}`;
     } catch {
       return "/[redacted-url]";
@@ -59,15 +65,16 @@ export const createApp = () => {
   app.get("/health", healthHandler);
   app.get("/api/health", healthHandler);
 
+  app.use("/uploads", protectResourceFiles);
   app.use("/uploads", express.static(path.resolve(process.cwd(), env.UPLOAD_DIR), {
     maxAge: env.NODE_ENV === "production" ? "1d" : 0,
     immutable: env.NODE_ENV === "production"
   }));
 
   // Stream uploads from local disk or MongoDB GridFS with graceful fallbacks
-  app.get("/uploads/*splat", async (req, res, next) => {
-    const rawPath = (req.params as any).splat || (req.params as any)[0] || req.path || "";
-    const cleanPath = decodeURIComponent(rawPath).replace(/\\/g, "/").replace(/^\/+/, "");
+  app.get("/uploads/*splat", async (req, res, _next) => {
+    const rawPath = Array.isArray(req.params.splat) ? req.params.splat.join("/") : req.params.splat || req.path;
+    const cleanPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
 
     if (!cleanPath || cleanPath.includes("..")) {
       return res.status(400).json({ success: false, message: "Invalid file path", code: "INVALID_PATH" });
@@ -129,7 +136,7 @@ export const createApp = () => {
           if (fileDoc) {
             res.setHeader("Content-Type", fileDoc.contentType || "application/octet-stream");
             res.setHeader("Content-Length", fileDoc.length);
-            res.setHeader("Cache-Control", "public, max-age=86400");
+            if (!res.hasHeader("Cache-Control")) res.setHeader("Cache-Control", "public, max-age=86400");
 
             // Non-blocking background caching to local disk
             try {

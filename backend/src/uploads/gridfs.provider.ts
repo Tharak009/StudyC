@@ -2,10 +2,14 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { Express } from "express";
 import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import type { StorageProvider, StoredFile } from "../services/storage.service.js";
+
+const experimentalBucket = "experimental_chat_files";
 
 export class GridFSStorageProvider implements StorageProvider {
   private readonly root = path.resolve(process.cwd(), env.UPLOAD_DIR);
@@ -17,6 +21,35 @@ export class GridFSStorageProvider implements StorageProvider {
     return new mongoose.mongo.GridFSBucket(mongoose.connection.db, {
       bucketName: "uploads"
     });
+  }
+
+  private privateBucket() {
+    const db = mongoose.connection.db;
+    if (!db) throw new Error("Private file storage is unavailable");
+    return new mongoose.mongo.GridFSBucket(db, {
+      bucketName: experimentalBucket, writeConcern: { w: "majority" }, timeoutMS: 30_000
+    });
+  }
+
+  async savePrivate(id: mongoose.Types.ObjectId, bytes: Buffer, signal: AbortSignal) {
+    const stream = this.privateBucket().openUploadStreamWithId(id, id.toHexString());
+    await pipeline(Readable.from([bytes]), stream, { signal });
+  }
+
+  async openPrivate(id: mongoose.Types.ObjectId, size: number) {
+    const bucket = this.privateBucket();
+    const file = await bucket.find({ _id: id }, { limit: 1, timeoutMS: 5_000 }).next();
+    if (!file || file.length !== size) return null;
+    return bucket.openDownloadStream(id);
+  }
+
+  async deletePrivate(id: mongoose.Types.ObjectId) {
+    const db = mongoose.connection.db;
+    if (!db) throw new Error("Private file storage is unavailable");
+    // GridFS files may have chunks without a final files record after an interrupted upload.
+    const options = { writeConcern: { w: "majority" as const }, timeoutMS: 5_000 };
+    await db.collection(experimentalBucket + ".files").deleteOne({ _id: id }, options);
+    await db.collection(experimentalBucket + ".chunks").deleteMany({ files_id: id }, options);
   }
 
   async save(file: Express.Multer.File, namespace: string): Promise<StoredFile> {

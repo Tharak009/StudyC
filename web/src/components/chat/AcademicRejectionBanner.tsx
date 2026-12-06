@@ -10,6 +10,10 @@ import {
   Copy,
   Check
 } from "lucide-react";
+import {
+  ACADEMIC_MODERATION_REJECTION_NOTICE,
+  STREAM_MODERATION_REJECTION_NOTICE
+} from "../../utils/stream-moderation-response";
 
 export interface RejectionData {
   originalContent: string;
@@ -42,7 +46,9 @@ export function AcademicRejectionBanner({
       navigator.clipboard.writeText(data.originalContent);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    } catch {
+      // Clipboard access is optional; the current message draft is unaffected.
+    }
 
     onSwitchToLounge?.(data.originalContent);
   };
@@ -153,3 +159,37 @@ export function AcademicRejectionBanner({
   );
 }
 export default AcademicRejectionBanner;
+
+export function AcademicServerRejectionBanner({
+  type,
+  onDismiss
+}: { type: "academic" | "provider"; onDismiss: () => void }) {
+  return (
+    <div
+      className="mb-2 flex items-start justify-between gap-3 rounded-2xl border border-amber-300/80 bg-amber-50 p-3.5 text-amber-950 shadow-xs dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-100"
+      role="alert"
+      aria-live="assertive"
+    >
+      <div className="flex min-w-0 items-start gap-2.5">
+        <ShieldAlert size={17} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-xs font-bold">Message not sent</p>
+          <p className="mt-0.5 break-words text-xs leading-relaxed text-amber-900/90 dark:text-amber-100/90">
+            {type === "academic" ? ACADEMIC_MODERATION_REJECTION_NOTICE : STREAM_MODERATION_REJECTION_NOTICE}
+          </p>
+          <p className="mt-1 text-[11px] text-amber-800/80 dark:text-amber-200/80">
+            Your draft and attachments are still here.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        className="shrink-0 rounded-lg p-1 text-amber-800/70 transition-colors hover:bg-amber-200/60 hover:text-amber-950 dark:text-amber-200/70 dark:hover:bg-amber-900/60 dark:hover:text-white"
+        aria-label="Dismiss message rejection notice"
+      >
+        <X size={15} />
+      </button>
+    </div>
+  );
+}

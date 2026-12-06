@@ -131,12 +131,15 @@ export function StreamChatProvider({ children }: { children: React.ReactNode }) 
   const disconnect = useCallback(async () => {
     activeUserIdRef.current = null;
     connectingPromiseRef.current = null;
+    // Publish the disconnected state before invalidating the SDK client so
+    // channel views stop rendering against a client being torn down.
+    setConnectionStatus("disconnected");
+    setStreamUser(null);
+    setError(null);
     try {
       await streamChatService.disconnect();
-    } finally {
-      setConnectionStatus("disconnected");
-      setStreamUser(null);
-      setError(null);
+    } catch (err) {
+      console.warn("Failed to disconnect Stream Chat cleanly:", err);
     }
   }, []);
 

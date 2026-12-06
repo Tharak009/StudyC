@@ -2,7 +2,6 @@ import { isValidObjectId } from "mongoose";
 import { z } from "zod";
 import {
   ALL_COMMUNITY_VISIBILITIES,
-  COMMUNITY_CATEGORIES,
   COMMUNITY_JOIN_POLICY,
   COMMUNITY_STATUS,
   COMMUNITY_TYPES,
@@ -23,6 +22,42 @@ const tags = z
 
 export const communityIdParamsSchema = z.object({
   params: z.object({ id: objectId })
+});
+
+const academicSubject = z.string().trim().min(1).max(120).refine(
+  (value) => !containsControlCharacters(value),
+  "Subject cannot contain control characters"
+);
+
+const permittedTopic = z.string().trim().min(1).max(60).refine(
+  (value) => !containsControlCharacters(value),
+  "Topic cannot contain control characters"
+);
+
+function containsControlCharacters(value: string) {
+  return [...value].some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127;
+  });
+}
+
+const permittedTopics = z.array(permittedTopic).max(20).transform((values) => {
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const key = value.toLocaleLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+});
+
+export const updateAcademicModerationSchema = z.object({
+  params: z.object({ id: objectId }),
+  body: z.object({
+    enabled: z.boolean().optional(),
+    subject: academicSubject.optional(),
+    permittedTopics: permittedTopics.optional()
+  }).strict().refine((body) => Object.keys(body).length > 0, "At least one moderation setting is required")
 });
 
 const communityTypeValues = Object.values(COMMUNITY_TYPES) as [CommunityType, ...CommunityType[]];

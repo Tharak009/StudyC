@@ -22,7 +22,7 @@ import { DocumentPreviewModal } from "../components/resources/DocumentPreviewMod
 import { UploadResourceModal } from "../components/resources/UploadResourceModal";
 import { useToastStore } from "../store/toast.store";
 import { useAuthStore } from "../store/auth.store";
-import { resourcesApi, type ResourceListParams } from "../api/resources.api";
+import { openResourceDownload, resourcesApi, type ResourceListParams } from "../api/resources.api";
 
 const LOCAL_STORAGE_VAULT_RESOURCES_KEY = "studyconnect_vault_resources";
 const LOCAL_STORAGE_BOOKMARKS_KEY = "studyconnect_vault_bookmarks";
@@ -346,25 +346,12 @@ export function ConnectionsResourcesPage() {
   };
 
   const handleDownload = async (res: VaultResource) => {
-    setResources((prev) =>
-      prev.map((r) =>
-        r.id === res.id ? { ...r, downloadCount: r.downloadCount + 1 } : r
-      )
-    );
-
     try {
-      const urlInfo = await resourcesApi.getDownloadUrl(res.id);
-      if (urlInfo?.downloadUrl && urlInfo.downloadUrl !== "#") {
-        window.open(urlInfo.downloadUrl, "_blank");
-      } else if (res.fileUrl && res.fileUrl !== "#") {
-        window.open(res.fileUrl, "_blank");
-      }
+      await openResourceDownload(res.id);
+      setResources((prev) => prev.map((r) => r.id === res.id ? { ...r, downloadCount: r.downloadCount + 1 } : r));
       addToast(`Downloading ${res.title}...`, "success");
     } catch {
-      if (res.fileUrl && res.fileUrl !== "#") {
-        window.open(res.fileUrl, "_blank");
-      }
-      addToast(`Downloading ${res.title}...`, "success");
+      addToast("This resource could not be downloaded.", "error");
     }
   };
 

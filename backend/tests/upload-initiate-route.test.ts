@@ -5,6 +5,7 @@ import * as tokenUtils from "../src/utils/tokens.js";
 import { userRepository } from "../src/repositories/user.repository.js";
 import { communityRepository } from "../src/repositories/community.repository.js";
 import { communityMemberRepository } from "../src/repositories/community-member.repository.js";
+import { sharedStorageService } from "../src/services/storage.service.js";
 import { UploadSession } from "../src/models/upload-session.model.js";
 import { USER_STATUS } from "../src/constants/user-status.js";
 import { ROLES } from "../src/constants/roles.js";
@@ -41,12 +42,11 @@ describe("Upload Initiation Route & Authorization Regression Tests", () => {
       fullName: "Verified Student"
     } as any);
 
-    vi.spyOn(communityRepository, "findBySlug").mockImplementation(async (slug) => {
-      if (slug === "cs-2026-batch-hub") {
-        return { _id: { toString: () => "607f1f77bcf86cd799439022" } } as any;
-      }
-      return null;
-    });
+    const communityId = "607f1f77bcf86cd799439022";
+    const community = { _id: communityId, status: "ACTIVE", slug: "cs-2026-batch-hub", visibility: "PUBLIC" } as any;
+    vi.spyOn(communityRepository, "findBySlug").mockResolvedValue(community);
+    const reloadCommunity = vi.spyOn(communityRepository, "findById").mockResolvedValue(community);
+    vi.spyOn(sharedStorageService, "initiateMultipartUpload").mockResolvedValue("mock-upload-id-123");
 
     vi.spyOn(communityMemberRepository, "findMembership").mockResolvedValue({
       status: "ACTIVE",
@@ -69,6 +69,7 @@ describe("Upload Initiation Route & Authorization Regression Tests", () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data).toHaveProperty("sessionId");
     expect(res.body.data.sessionId).toBe("707f1f77bcf86cd799439033");
+    expect(reloadCommunity).toHaveBeenCalledWith(communityId);
   });
 
   it("2. Unknown slug: returns 404 Not Found with COMMUNITY_NOT_FOUND error code", async () => {
@@ -116,7 +117,7 @@ describe("Upload Initiation Route & Authorization Regression Tests", () => {
 
     vi.spyOn(communityRepository, "findBySlug").mockImplementation(async (slug) => {
       if (slug === "cs-2026-batch-hub") {
-        return { _id: { toString: () => "607f1f77bcf86cd799439022" } } as any;
+        return { _id: { toString: () => "607f1f77bcf86cd799439022" }, status: "ACTIVE", slug, visibility: "PUBLIC" } as any;
       }
       return null;
     });

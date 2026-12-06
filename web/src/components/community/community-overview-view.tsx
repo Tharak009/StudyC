@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Megaphone,
   Plus,
@@ -9,16 +9,13 @@ import {
   FolderKanban,
   GraduationCap,
   MessageCircle,
-  Users,
   Calendar,
   Tag,
-  Shield,
   Lock,
   Globe,
   School,
   KeyRound,
   Share2,
-  Sparkles,
   Layers,
   Search,
   Trash2
@@ -31,6 +28,7 @@ import { Avatar } from "../avatar";
 import { useAuthStore } from "../../store/auth.store";
 import { useToastStore } from "../../store/toast.store";
 import { ConfirmationDialog } from "../confirmation-dialog";
+import { AcademicModerationSection } from "./academic-moderation-section";
 
 interface CommunityOverviewViewProps {
   community: Community;
@@ -134,6 +132,14 @@ function getGroupIconColor(type: GroupType | string) {
   }
 }
 
+function apiErrorMessage(error: unknown, fallback: string) {
+  if (!error || typeof error !== "object") return fallback;
+  const value = error as { message?: unknown; response?: { data?: { message?: unknown } } };
+  if (typeof value.response?.data?.message === "string") return value.response.data.message;
+  if (typeof value.message === "string") return value.message;
+  return fallback;
+}
+
 export function CommunityOverviewView({
   community,
   groups,
@@ -164,6 +170,20 @@ export function CommunityOverviewView({
       isModerator ||
       (community.membershipRole === "MEMBER" && !community.membershipStatus)
   );
+  const academicPolicyQuery = useQuery({
+    queryKey: ["community-academic-policy", community._id],
+    queryFn: () => communitiesApi.academicPolicy(community._id),
+    enabled: Boolean(
+      currentUser &&
+        (currentUser.role === "ADMIN" ||
+          community.ownerId === currentUser._id ||
+          community.owner?._id === currentUser._id ||
+          isMember)
+    ),
+    retry: false
+  });
+  const academicPolicy = academicPolicyQuery.data;
+  const academicSubjectLabel = academicPolicy?.subject?.trim() || "Academic-only discussion";
   const joinRequiresApproval =
     community.joinPolicy === "APPLICATION" ||
     community.visibility?.toUpperCase() === "PRIVATE";
@@ -189,11 +209,8 @@ export function CommunityOverviewView({
         "success"
       );
     },
-    onError: (error: any) => {
-      addToast(
-        error?.response?.data?.message || error?.message || "Unable to join this community",
-        "error"
-      );
+    onError: (error: unknown) => {
+      addToast(apiErrorMessage(error, "Unable to join this community"), "error");
     }
   });
   const deleteCommunityMutation = useMutation({
@@ -203,8 +220,8 @@ export function CommunityOverviewView({
       addToast("Study Circle deleted. Its chat history is preserved.", "success");
       navigate("/communities", { replace: true });
     },
-    onError: (error: any) => {
-      addToast(error?.response?.data?.message || error?.message || "Unable to delete this Study Circle", "error");
+    onError: (error: unknown) => {
+      addToast(apiErrorMessage(error, "Unable to delete this Study Circle"), "error");
     }
   });
   const deleteGroupMutation = useMutation({
@@ -217,8 +234,8 @@ export function CommunityOverviewView({
       setGroupToDelete(null);
       addToast(`“${group.name}” removed. Its chat history is preserved.`, "success");
     },
-    onError: (error: any) => {
-      addToast(error?.response?.data?.message || error?.message || "Unable to delete this group", "error");
+    onError: (error: unknown) => {
+      addToast(apiErrorMessage(error, "Unable to delete this group"), "error");
     }
   });
 
@@ -582,6 +599,16 @@ export function CommunityOverviewView({
                         {group.description ||
                           "Active community study and discussion channel."}
                       </p>
+                      {academicPolicy?.enabled && !isAnnouncement && (
+                        <span
+                          className="mt-2 inline-flex max-w-full items-start gap-1.5 text-[10px] font-medium leading-relaxed text-slate-500 dark:text-slate-400"
+                          aria-label={`Academic focus enabled: ${academicSubjectLabel}`}
+                          title="Academic-only settings are enabled for this Study Circle"
+                        >
+                          <BookOpen size={12} className="mt-0.5 shrink-0 text-[#1E90FF]" aria-hidden="true" />
+                          <span className="min-w-0 break-words">Academic focus · {academicSubjectLabel}</span>
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-3.5 pt-2.5 border-t border-slate-100 dark:border-white/5 flex items-center justify-between text-[11px] text-slate-400">
@@ -631,6 +658,8 @@ export function CommunityOverviewView({
                 </div>
               </div>
             )}
+
+            <AcademicModerationSection community={community} />
           </div>
 
           {/* Creator & Academic Leadership */}

@@ -114,7 +114,7 @@ export class ResourceController {
       param(request, "resourceId"),
       request.user!.id
     );
-    response.json(new ApiResponse(200, result, "Download URL generated"));
+    response.set("Cache-Control", "private, no-store").json(new ApiResponse(200, result, "Download URL generated"));
   }
 
   async getPreviewUrl(request: Request, response: Response) {
@@ -122,7 +122,7 @@ export class ResourceController {
       param(request, "resourceId"),
       request.user!.id
     );
-    response.json(new ApiResponse(200, result, "Preview URL generated"));
+    response.set("Cache-Control", "private, no-store").json(new ApiResponse(200, result, "Preview URL generated"));
   }
 
   async saveLocalPart(request: Request, response: Response) {

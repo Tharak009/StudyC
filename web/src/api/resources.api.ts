@@ -144,3 +144,14 @@ export const resourcesApi = {
       )
     ).data.data
 };
+
+export function resourceFileUrl(url: string) {
+  const base = (import.meta.env.VITE_API_URL || "").replace(/\/api\/?$/, "").replace(/\/$/, "");
+  return url.startsWith("/uploads/") ? `${base}${url}` : url;
+}
+
+export async function openResourceDownload(resourceId: string) {
+  const { downloadUrl } = await resourcesApi.getDownloadUrl(resourceId);
+  if (!downloadUrl || downloadUrl === "#") throw new Error("This download is unavailable.");
+  window.open(resourceFileUrl(downloadUrl), "_blank", "noopener,noreferrer");
+}

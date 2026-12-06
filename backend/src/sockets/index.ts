@@ -1,7 +1,8 @@
 import type { Server as HttpServer } from "node:http";
 import { Server, type Socket } from "socket.io";
 import { isOriginAllowed } from "../config/cors.js";
-import { env } from "../config/env.js";
+import { registerExperimentalChatNamespace } from "../modules/experimental-chat/socket.js";
+import { startExperimentalChangeRelay } from "../modules/experimental-chat/direct-socket.js";
 import { USER_STATUS } from "../constants/user-status.js";
 import { userRepository } from "../repositories/user.repository.js";
 import { notificationBus } from "../services/notification-bus.service.js";
@@ -106,8 +107,15 @@ const registerNotificationHandlers = (_io: Server, socket: Socket): void => {
 };
 
 let socketServerInstance: Server | null = null;
+let stopExperimentalRelay: (() => Promise<void>) | undefined;
 
 export const getSocketServer = (): Server | null => socketServerInstance;
+
+export const stopExperimentalChatChangeRelay = async (): Promise<void> => {
+  const stop = stopExperimentalRelay;
+  stopExperimentalRelay = undefined;
+  await stop?.();
+};
 
 /**
  * Main Socket.IO Server Initialization & Dispatch Gateway
@@ -128,7 +136,10 @@ export const initializeSockets = (server: HttpServer): Server => {
     maxHttpBufferSize: 1e6
   });
 
-  // Handshake authentication middleware
+  const experimentalNamespace = registerExperimentalChatNamespace(io);
+  stopExperimentalRelay = startExperimentalChangeRelay(experimentalNamespace);
+
+  // Handshake authentication middleware for the default namespace
   io.use(async (socket, next) => {
     try {
       const token = tokenFrom(socket);

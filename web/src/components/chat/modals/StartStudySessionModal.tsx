@@ -1,11 +1,17 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Timer, Play, Sparkles } from "lucide-react";
+import { X, Timer, Play } from "lucide-react";
 import type { Channel as StreamChannel } from "stream-chat";
 import { useChatContext } from "stream-chat-react";
 import { socketService } from "../../../services/socket.service";
 import { useChatStore } from "../../../store/chat.store";
 import { useToastStore } from "../../../store/toast.store";
+import {
+  ACADEMIC_MODERATION_REJECTION_NOTICE,
+  isAcademicModerationRejection,
+  isStreamModerationRejection,
+  STREAM_MODERATION_REJECTION_NOTICE
+} from "../../../utils/stream-moderation-response";
 
 interface StartStudySessionModalProps {
   isOpen: boolean;
@@ -45,7 +51,7 @@ export function StartStudySessionModal({
       const currentUserId = client.userID || "";
 
       // 1. Post to Stream Channel
-      await channel.sendMessage({
+      const response = await channel.sendMessage({
         text: `⏱️ Starting a ${duration}-min Study Sprint: "${cleanTopic}"`,
         attachments: [
           {
@@ -57,9 +63,16 @@ export function StartStudySessionModal({
             startedBy: currentUserId,
             startedByName: currentUserName,
             endsAt
-          } as any
+          } as never
         ]
       });
+
+      if (isStreamModerationRejection(response)) {
+        addToast(isAcademicModerationRejection(response)
+          ? ACADEMIC_MODERATION_REJECTION_NOTICE
+          : STREAM_MODERATION_REJECTION_NOTICE, "error");
+        return;
+      }
 
       // 2. Start sprint via Socket
       const socket = socketService.get() || socketService.connect();
@@ -88,8 +101,8 @@ export function StartStudySessionModal({
 
       addToast(`Study Sprint (${duration}m) started!`, "success");
       onClose();
-    } catch (err: any) {
-      addToast(err?.message || "Failed to start study session", "error");
+    } catch (err: unknown) {
+      addToast(err instanceof Error ? err.message : "Failed to start study session", "error");
     } finally {
       setIsSubmitting(false);
     }

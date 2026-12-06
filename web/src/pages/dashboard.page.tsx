@@ -16,7 +16,6 @@ import {
   FileText,
   FileCode,
   AlertTriangle,
-  Bot,
   CheckCircle2,
   ExternalLink,
   ChevronRight,
@@ -162,8 +161,6 @@ export function DashboardPage() {
   const isDark = theme === "dark";
   const { addToast } = useToastStore();
 
-  const [copilotPrompt, setCopilotPrompt] = useState("");
-
   // Dynamic state loaded from localStorage
   const [joinedCommunities, setJoinedCommunities] = useState<CircleItem[]>(() => loadCircles());
   const [recentResources, setRecentResources] = useState<VaultItem[]>(() => loadVaultResources());
@@ -227,13 +224,6 @@ export function DashboardPage() {
       window.removeEventListener(STREAK_EVENT, syncData);
     };
   }, []);
-
-  const handleCopilotQuickAsk = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!copilotPrompt.trim()) return;
-    addToast(`AI Copilot processing: "${copilotPrompt}"`, "info");
-    setCopilotPrompt("");
-  };
 
   const studentName = user?.fullName || "Student";
   const studentRoll = user?.rollNumber || "Enrolled Scholar";
@@ -676,39 +666,6 @@ export function DashboardPage() {
                     ))}
                   </div>
                 )}
-              </div>
-
-              {/* Quick AI Study Copilot Card */}
-              <div className="rounded-3xl border border-[#1E90FF]/30 dark:border-[#1E90FF]/20 bg-gradient-to-br from-[#1E90FF]/10 via-[#1E90FF]/5 to-transparent p-6 shadow-md">
-                <div className="flex items-center gap-2 mb-2">
-                  <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-[#1E90FF] text-white shadow-[0_0_15px_rgba(30,144,255,0.35)]">
-                    <Bot size={15} />
-                  </div>
-                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Quick AI Copilot
-                  </span>
-                </div>
-
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed mb-4">
-                  Ask questions bound directly to your course syllabus and professor handouts.
-                </p>
-
-                <form onSubmit={handleCopilotQuickAsk} className="space-y-2">
-                  <input
-                    type="text"
-                    placeholder="e.g. Solve Question 3 from Lab 4..."
-                    value={copilotPrompt}
-                    onChange={(e) => setCopilotPrompt(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080D1A] px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#1E90FF] focus:ring-1 focus:ring-[#1E90FF]"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full py-2 rounded-xl bg-[#1E90FF] hover:bg-[#187bcd] text-white text-xs font-bold shadow-[0_0_15px_rgba(30,144,255,0.3)] transition-all cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <Sparkles size={12} />
-                    <span>Ask Study Copilot</span>
-                  </button>
-                </form>
               </div>
 
             </div>

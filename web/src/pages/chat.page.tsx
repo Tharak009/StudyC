@@ -409,7 +409,7 @@ export function ChatPage({ lockedOnly = false }: { lockedOnly?: boolean }) {
   }
 
   // 2. Connection Error State
-  if (connectionStatus === "error" && !client?.userID) {
+  if (connectionStatus === "disconnected" || (connectionStatus === "error" && !client?.userID)) {
     const isConfigError = Boolean(
       error?.includes("VITE_STREAM_API_KEY") ||
       error?.includes("credentials are not configured") ||
@@ -423,10 +423,16 @@ export function ChatPage({ lockedOnly = false }: { lockedOnly?: boolean }) {
             <AlertCircle size={24} />
           </div>
           <h2 className="text-base font-bold text-slate-800 dark:text-slate-200">
-            {isConfigError ? "Stream Chat Configuration Required" : "Chat Service Unavailable"}
+            {connectionStatus === "disconnected"
+              ? "Chat connection interrupted"
+              : isConfigError
+                ? "Stream Chat Configuration Required"
+                : "Chat Service Unavailable"}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {error || "Unable to connect to the Stream Chat realtime network. Please verify your internet connection or try reconnecting."}
+            {connectionStatus === "disconnected"
+              ? "Your chat connection ended. Reconnect to continue without reloading the page."
+              : error || "Unable to connect to the Stream Chat realtime network. Please verify your internet connection or try reconnecting."}
           </p>
           {isConfigError && (
             <div className="text-left bg-slate-50 dark:bg-slate-900/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800/80 text-[11px] text-slate-600 dark:text-slate-300 space-y-2">

@@ -3,13 +3,14 @@ import { z } from "zod";
 
 // Provide fallback resolution for common cloud provider env variable aliases (Render / Heroku / Backblaze B2)
 const isB2Active = process.env.B2_ENABLED === "true" || process.env.B2_ENABLED === "1";
+const defaultAccessSecret = "development-access-secret-change-me-now-development-access-secret-change-me-now";
 
 const rawEnv = {
   ...process.env,
   MONGODB_URI: process.env.MONGODB_URI || process.env.MONGO_URI || "mongodb://127.0.0.1:27017/studyconnect",
   CLIENT_URL: process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173",
   API_PUBLIC_URL: process.env.API_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || "5000"}`,
-  JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || "development-access-secret-change-me-now-development-access-secret-change-me-now",
+  JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || defaultAccessSecret,
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET || "development-refresh-secret-change-me-now-development-refresh-secret-change-me-now",
   APPROVED_EMAIL_DOMAINS: process.env.APPROVED_EMAIL_DOMAINS || "campus.edu,college.edu,students.college.edu",
   // Map Backblaze B2 variables to S3 conventions while preserving direct S3_* configuration
@@ -25,8 +26,15 @@ const rawEnv = {
 
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  EXPERIMENTAL_CHAT_ENABLED: z.string().default("false"),
+  EXPERIMENTAL_CHAT_DIAGNOSTICS: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  EXPERIMENTAL_CHAT_ACCOUNT_IDS: z.string().default(""),
+  EXPERIMENTAL_CHAT_REQUIRE_MALWARE_SCAN: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  EXPERIMENTAL_CHAT_CLAMD_PORT: z.union([z.literal(""), z.string().regex(/^[0-9]{1,5}$/)
+    .transform(Number).pipe(z.number().int().min(1).max(65535))]).default("").transform((value) => value || undefined),
   PORT: z.coerce.number().int().positive().default(5000),
   MONGODB_URI: z.string().min(1),
+  ACADEMIC_VAULT_COMMUNITY_ID: z.union([z.literal(""), z.string().regex(/^[a-f0-9]{24}$/i)]).default(""),
   CLIENT_URL: z.string().default("http://localhost:5173"),
   API_PUBLIC_URL: z.string().url(),
   APPROVED_EMAIL_DOMAINS: z.string().min(1).default("campus.edu,college.edu,students.college.edu"),
@@ -80,6 +88,7 @@ if (!parsed.success) {
 
 export const env = {
   ...parsed.data,
+  hasCustomAccessTokenSecret: parsed.data.JWT_ACCESS_SECRET !== defaultAccessSecret,
   b2Enabled: isB2Active,
   approvedEmailDomains: parsed.data.APPROVED_EMAIL_DOMAINS.split(",")
     .map((domain) => domain.trim().toLowerCase())

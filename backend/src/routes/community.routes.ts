@@ -18,6 +18,7 @@ import {
   requestJoinSchema,
   suspendMemberSchema,
   unbanMemberSchema,
+  updateAcademicModerationSchema,
   updateCommunitySchema
 } from "../validators/community.validator.js";
 import { communityGroupRouter } from "./community-group.routes.js";
@@ -35,6 +36,21 @@ communityRouter.post(
 );
 communityRouter.get("/", validate(listCommunitiesSchema), asyncHandler(communityController.list));
 communityRouter.get("/:id", validate(communityIdParamsSchema), asyncHandler(communityController.details));
+communityRouter.get(
+  "/:id/academic-policy",
+  validate(communityIdParamsSchema),
+  asyncHandler(communityController.academicPolicy)
+);
+communityRouter.get(
+  "/:id/academic-moderation-settings",
+  validate(communityIdParamsSchema),
+  asyncHandler(communityController.academicModerationSettings)
+);
+communityRouter.patch(
+  "/:id/academic-moderation-settings",
+  validate(updateAcademicModerationSchema),
+  asyncHandler(communityController.updateAcademicModerationSettings)
+);
 communityRouter.put(
   "/:id",
   communityBannerUpload,

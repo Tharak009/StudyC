@@ -3,16 +3,21 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Express } from "express";
 import { Readable } from "node:stream";
-import mongoose, { isValidObjectId } from "mongoose";
+import { isValidObjectId } from "mongoose";
 import { env } from "../config/env.js";
 import { COMMUNITY_ROLES } from "../constants/community-roles.js";
 import { isActiveMember, isRestrictedMember } from "../constants/community-membership.js";
-import { isPrivateCommunity } from "../constants/community.js";
+import { COMMUNITY_STATUS, COMMUNITY_VISIBILITY } from "../constants/community.js";
+import { ACADEMIC_VAULT_SLUG, RESOURCE_VISIBILITY } from "../constants/resource.js";
+import { USER_STATUS } from "../constants/user-status.js";
 import { communityMemberRepository, type CommunityMemberRepository } from "../repositories/community-member.repository.js";
 import { communityRepository } from "../repositories/community.repository.js";
 import { resourceRepository, type ResourceRepository } from "../repositories/resource.repository.js";
-import { UploadSession } from "../models/upload-session.model.js";
+import { userRepository } from "../repositories/user.repository.js";
+import type { ResourceDocument } from "../models/resource.model.js";
+import { UploadSession, type UploadSessionDocument } from "../models/upload-session.model.js";
 import { ApiError } from "../utils/api-error.js";
+import { normalizedUploadKey, resourceUploadKey, RESOURCE_FILE_LINK_TTL, signResourceFile } from "../utils/resource-file-access.js";
 import { StorageService, sharedStorageService } from "./storage.service.js";
 import { previewConverterService } from "./preview-converter.service.js";
 import type {
@@ -23,6 +28,8 @@ import type {
   CompleteUploadInput
 } from "../validators/resource.validator.js";
 
+const writableSessionStatuses = ["INITIATED", "IN_PROGRESS"] as const;
+
 export class ResourceService {
   constructor(
     private readonly resources: ResourceRepository,
@@ -30,54 +37,116 @@ export class ResourceService {
     private readonly storage: StorageService
   ) {}
 
-  private async isVaultCommunity(communityId?: string): Promise<{ isVault: boolean; resolvedId?: string }> {
-    if (!communityId || communityId === "campus-vault") {
-      let vaultComm: any = null;
+  private async resolveCommunity(identifier: string) {
+    const community = await (isValidObjectId(identifier)
+      ? communityRepository.findById(identifier)
+      : communityRepository.findBySlug(identifier));
+    if (!community || community.isDeleted || community.status !== COMMUNITY_STATUS.ACTIVE) {
+      throw new ApiError(404, "Community not found", [], "COMMUNITY_NOT_FOUND");
+    }
+    return {
+      id: String(community._id),
+      isVault: String(community._id) === env.ACADEMIC_VAULT_COMMUNITY_ID.toLowerCase()
+        && community.slug === ACADEMIC_VAULT_SLUG && community.visibility.toUpperCase() === COMMUNITY_VISIBILITY.PUBLIC
+    };
+  }
+
+  private async configuredVault() {
+    if (!env.ACADEMIC_VAULT_COMMUNITY_ID) return undefined;
+    const community = await this.resolveCommunity(env.ACADEMIC_VAULT_COMMUNITY_ID);
+    if (!community.isVault) throw new ApiError(404, "Academic Vault is unavailable", [], "COMMUNITY_NOT_FOUND");
+    return community.id;
+  }
+
+  private async contributionDestination(identifier: string | undefined, userId: string) {
+    if (!identifier || identifier === ACADEMIC_VAULT_SLUG) {
+      const id = await this.configuredVault();
+      if (id) await this.requireVaultParticipation(id, userId);
+      return id;
+    }
+    const { id, isVault } = await this.resolveCommunity(identifier);
+    if (isVault) await this.requireVaultParticipation(id, userId);
+    else await this.requireMembership(id, userId);
+    return id;
+  }
+
+  private async requireVaultParticipation(communityId: string, userId: string) {
+    const membership = await this.members.findMembership(communityId, userId);
+    if (isRestrictedMember(membership?.status)) {
+      throw new ApiError(403, `Access restricted (${membership?.status})`, [], "MEMBERSHIP_RESTRICTED");
+    }
+  }
+
+  private async recheckContribution(communityId: string | undefined, userId: string) {
+    const user = await userRepository.findById(userId);
+    if (user?.status !== USER_STATUS.ACTIVE) throw new ApiError(403, "Account is currently unavailable.", [], "ACCOUNT_UNAVAILABLE");
+    if (communityId) await this.contributionDestination(communityId, userId);
+  }
+
+  private resourceCommunityId(resource: ResourceDocument): string | undefined {
+    // Populating a dangling reference produces null. Use the original reference to fail closed.
+    const id = resource.populated?.("communityId") ?? resource.communityId?._id ?? resource.communityId;
+    return id ? String(id) : undefined;
+  }
+
+  private async requireReadAccess(resource: ResourceDocument, userId: string) {
+    const communityId = this.resourceCommunityId(resource);
+    if (!communityId) return;
+    const { id, isVault } = await this.resolveCommunity(communityId);
+    if (resource.visibility === RESOURCE_VISIBILITY.PUBLIC) return;
+    if (isVault) await this.requireVaultParticipation(id, userId);
+    else await this.requireMembership(id, userId);
+  }
+
+  async authorizeFile(resourceId: string, userId: string, key: string) {
+    const user = await userRepository.findById(userId);
+    if (user?.status !== USER_STATUS.ACTIVE) throw new ApiError(403, "Account is currently unavailable.", [], "ACCOUNT_UNAVAILABLE");
+    const resource = await this.getResource(resourceId, userId);
+    const cloudKey = this.storage.extractCloudKey(resource.fileUrl);
+    if (key !== resourceUploadKey(resource.fileUrl) && key !== `previews/preview_${resource.id}.pdf`
+      && (!cloudKey || key !== normalizedUploadKey(cloudKey))) {
+      throw new ApiError(403, "This resource file link is no longer valid", [], "RESOURCE_FILE_FORBIDDEN");
+    }
+  }
+
+  private async duplicateResource(userId: string, existing: ResourceDocument | null) {
+    let metadata;
+    if (existing) {
       try {
-        vaultComm = await communityRepository.findBySlug("campus-vault");
-      } catch {
-        // ignore if database not connected in standalone unit tests
-      }
-      return { isVault: true, resolvedId: vaultComm?._id?.toString() || vaultComm?.id };
-    }
-    if (mongoose.connection.readyState === 1) {
-      if (isValidObjectId(communityId)) {
-        const comm = await communityRepository.findById(communityId).catch(() => null);
-        if (comm && (comm.slug === "campus-vault" || !isPrivateCommunity(comm.visibility) || comm.tags?.includes("academic-vault"))) {
-          return { isVault: true, resolvedId: comm._id.toString() };
-        }
-      } else {
-        const comm = await communityRepository.findBySlug(communityId).catch(() => null);
-        if (comm && (comm.slug === "campus-vault" || !isPrivateCommunity(comm.visibility) || comm.tags?.includes("academic-vault"))) {
-          return { isVault: true, resolvedId: comm._id.toString() };
-        }
+        await this.requireReadAccess(existing, userId);
+        metadata = { existingResource: { id: existing.id, title: existing.title, fileName: existing.fileName } };
+      } catch (error) {
+        if (!(error instanceof ApiError) || ![403, 404].includes(error.statusCode)) throw error;
       }
     }
-    return { isVault: false };
+    return new ApiError(409, "A resource with identical file content already exists in the Academic Vault", [], "DUPLICATE_RESOURCE", metadata);
   }
 
   async listResources(communityId: string | undefined, userId: string, query: ListResourcesQuery) {
-    if (communityId) {
-      const { isVault, resolvedId } = await this.isVaultCommunity(communityId);
-      if (isVault) {
-        return this.resources.list({ communityId: resolvedId, ...query });
-      }
-      const { resolvedId: commId } = await this.requireMembership(communityId, userId);
-      return this.resources.list({ communityId: commId, ...query });
+    if (communityId === ACADEMIC_VAULT_SLUG) {
+      const id = await this.configuredVault();
+      if (id) await this.requireVaultParticipation(id, userId);
+      return this.resources.list({ ...query, communityId: id ?? null });
     }
-    return this.resources.list({ ...query });
+    if (communityId) {
+      const { id, isVault } = await this.resolveCommunity(communityId);
+      if (isVault) await this.requireVaultParticipation(id, userId);
+      else await this.requireMembership(id, userId);
+      return this.resources.list({ ...query, communityId: id });
+    }
+    // Global discovery includes campus-wide entries and explicitly public resources from available communities.
+    const vaultId = await this.configuredVault().catch((error: unknown) => {
+      if (error instanceof ApiError && error.statusCode === 404) return undefined;
+      throw error;
+    });
+    const membership = vaultId ? await this.members.findMembership(vaultId, userId) : undefined;
+    return this.resources.list({ ...query, discover: { vaultId: isRestrictedMember(membership?.status) ? undefined : vaultId } });
   }
 
   async getResource(resourceId: string, userId: string) {
     const resource = await this.resources.findById(resourceId);
     if (!resource) throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
-    if (resource.communityId && resource.visibility !== "PUBLIC") {
-      const commIdStr = (resource.communityId as any)._id ? (resource.communityId as any)._id.toString() : resource.communityId.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        await this.requireMembership(commIdStr, userId);
-      }
-    }
+    await this.requireReadAccess(resource, userId);
     return resource;
   }
 
@@ -87,14 +156,7 @@ export class ResourceService {
     input: CreateResourceInput,
     file: Express.Multer.File
   ) {
-    let targetCommunityId: string | undefined;
-    const { isVault, resolvedId: vaultId } = await this.isVaultCommunity(communityId);
-    if (isVault) {
-      targetCommunityId = vaultId;
-    } else {
-      const { resolvedId } = await this.requireMembership(communityId!, userId);
-      targetCommunityId = resolvedId;
-    }
+    const targetCommunityId = await this.contributionDestination(communityId, userId);
 
     if (!file) throw new ApiError(400, "File is required", [], "FILE_REQUIRED");
 
@@ -103,24 +165,17 @@ export class ResourceService {
       contentHash = createHash("sha256").update(file.buffer).digest("hex");
       const existing = await this.resources.findByContentHash(contentHash);
       if (existing) {
-        throw new ApiError(
-          409,
-          "A resource with identical file content already exists in the Academic Vault",
-          [],
-          "DUPLICATE_RESOURCE",
-          {
-            existingResource: {
-              id: existing.id,
-              title: existing.title,
-              fileName: existing.fileName,
-              fileUrl: existing.fileUrl
-            }
-          }
-        );
+        throw await this.duplicateResource(userId, existing);
       }
     }
 
     const stored = await this.storage.uploadResource(file);
+    try {
+      await this.recheckContribution(targetCommunityId, userId);
+    } catch (error) {
+      await this.storage.delete(stored.key).catch(() => {});
+      throw error;
+    }
 
     const extMatch = (file.originalname || "").match(/\.([a-zA-Z0-9]+)$/);
     const ext = extMatch && extMatch[1] ? extMatch[1].toLowerCase() : "";
@@ -160,21 +215,8 @@ export class ResourceService {
       return this.resources.findById(resource.id);
     } catch (err: any) {
       if (err?.code === 11000 && contentHash) {
-        const existing = await this.resources.findByContentHash(contentHash);
-        throw new ApiError(
-          409,
-          "A resource with identical file content already exists in the Academic Vault",
-          [],
-          "DUPLICATE_RESOURCE",
-          {
-            existingResource: {
-              id: existing?.id,
-              title: existing?.title,
-              fileName: existing?.fileName,
-              fileUrl: existing?.fileUrl
-            }
-          }
-        );
+        await this.storage.delete(stored.key).catch(() => {});
+        throw await this.duplicateResource(userId, await this.resources.findByContentHash(contentHash));
       }
       throw err;
     }
@@ -191,6 +233,8 @@ export class ResourceService {
     if (existing.uploadedBy._id.toString() !== userId) {
       throw new ApiError(403, "Only the uploader can edit this resource", [], "RESOURCE_EDIT_FORBIDDEN");
     }
+    const communityId = this.resourceCommunityId(existing);
+    if (communityId) await this.contributionDestination(communityId, userId);
 
     const update: Record<string, unknown> = {};
     if (input.title !== undefined) update.title = input.title;
@@ -201,6 +245,12 @@ export class ResourceService {
 
     if (file) {
       const stored = await this.storage.uploadResource(file);
+      try {
+        await this.recheckContribution(communityId, userId);
+      } catch (error) {
+        await this.storage.delete(stored.key).catch(() => {});
+        throw error;
+      }
       update.fileName = file.originalname;
       update.fileUrl = stored.url;
       update.fileSize = stored.size;
@@ -208,12 +258,15 @@ export class ResourceService {
       if (file.buffer) {
         update.contentHash = createHash("sha256").update(file.buffer).digest("hex");
       }
-      const oldKey = existing.fileUrl.replace(/^\/uploads\//, "");
-      await this.storage.delete(oldKey).catch(() => {});
     }
 
     const updated = await this.resources.updateById(resourceId, { $set: update });
     if (!updated) throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
+    if (file && existing.fileUrl !== updated.fileUrl
+      && await this.resources.countOtherReferences(existing.fileUrl, existing.contentHash, resourceId) === 0) {
+      const oldKey = resourceUploadKey(existing.fileUrl);
+      if (oldKey) await this.storage.delete(oldKey).catch(() => {});
+    }
     return updated;
   }
 
@@ -226,17 +279,12 @@ export class ResourceService {
     const isPlatformAdmin = userRole === "ADMIN";
 
     let isOwnerOrMod = false;
-    if (resource.communityId) {
-      const commIdStr = (resource.communityId as any)?._id?.toString() || resource.communityId?.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        try {
-          const { membership } = await this.requireMembership(commIdStr, userId);
-          isOwnerOrMod = membership.role === COMMUNITY_ROLES.OWNER || membership.role === COMMUNITY_ROLES.MODERATOR;
-        } catch {
-          // not a member of private community
-        }
-      }
+    const communityId = this.resourceCommunityId(resource);
+    if (!isUploader && !isPlatformAdmin && communityId) {
+      const { id, isVault } = await this.resolveCommunity(communityId);
+      const membership = isVault ? null : await this.members.findMembership(id, userId);
+      isOwnerOrMod = membership?.status === "ACTIVE"
+        && (membership.role === COMMUNITY_ROLES.OWNER || membership.role === COMMUNITY_ROLES.MODERATOR);
     }
 
     if (!isUploader && !isPlatformAdmin && !isOwnerOrMod) {
@@ -264,13 +312,7 @@ export class ResourceService {
   async trackDownload(resourceId: string, userId: string) {
     const resource = await this.resources.findById(resourceId);
     if (!resource) throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
-    if (resource.communityId) {
-      const commIdStr = resource.communityId._id.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        await this.requireMembership(commIdStr, userId);
-      }
-    }
+    await this.requireReadAccess(resource, userId);
 
     const updated = await this.resources.incrementDownloadCount(resourceId);
     return updated;
@@ -279,14 +321,7 @@ export class ResourceService {
   // ── Smart Cloud Upload Engine Methods ─────────────────────────────────────
 
   async initiateUpload(communityId: string | undefined, userId: string, input: InitiateUploadInput) {
-    let resolvedId: string | undefined;
-    const { isVault, resolvedId: vaultId } = await this.isVaultCommunity(communityId);
-    if (isVault) {
-      resolvedId = vaultId;
-    } else {
-      const res = await this.requireMembership(communityId!, userId);
-      resolvedId = res.resolvedId;
-    }
+    const resolvedId = await this.contributionDestination(communityId, userId);
 
     if (input.fileSize > 1024 * 1024 * 1024) {
       throw new ApiError(400, "File size exceeds 1 GB limit", [], "FILE_TOO_LARGE");
@@ -298,7 +333,7 @@ export class ResourceService {
 
     const uploadId = await this.storage.initiateMultipartUpload(s3Key, input.mimeType);
 
-    const session = await UploadSession.create({
+    const session = await this.recheckContribution(resolvedId, userId).then(() => UploadSession.create({
       s3Key,
       uploadId,
       communityId: resolvedId,
@@ -316,6 +351,9 @@ export class ResourceService {
       visibility: input.visibility,
       tags: input.tags,
       status: "INITIATED"
+    })).catch(async (error: unknown) => {
+      await this.storage.abortMultipartUpload(s3Key, uploadId).catch(() => {});
+      throw error;
     });
 
     const partSize = Math.ceil(input.fileSize / input.totalParts);
@@ -341,9 +379,11 @@ export class ResourceService {
     if (session.status === "COMPLETED" || session.status === "ABORTED") {
       throw new ApiError(400, `Upload session is already ${session.status.toLowerCase()}`, [], "SESSION_INACTIVE");
     }
+    if (session.status === "COMPLETING") throw new ApiError(409, "Upload is being finalized", [], "SESSION_INACTIVE");
     if (session.expiresAt < new Date()) {
       throw new ApiError(400, "Upload session has expired", [], "SESSION_EXPIRED");
     }
+    await this.requireSessionDestination(session, userId);
 
     const partUrls = await Promise.all(
       partNumbers.map(async (partNum) => {
@@ -356,8 +396,7 @@ export class ResourceService {
     );
 
     if (session.status === "INITIATED") {
-      session.status = "IN_PROGRESS";
-      await session.save();
+      await UploadSession.updateOne({ _id: session._id, status: "INITIATED" }, { $set: { status: "IN_PROGRESS" } });
     }
 
     return partUrls;
@@ -377,9 +416,11 @@ export class ResourceService {
     if (session.status === "ABORTED") {
       throw new ApiError(400, "Upload session has been aborted", [], "SESSION_ABORTED");
     }
+    if (session.status === "COMPLETING") throw new ApiError(409, "Upload is being finalized", [], "SESSION_INACTIVE");
     if (session.expiresAt < new Date()) {
       throw new ApiError(400, "Upload session has expired", [], "SESSION_EXPIRED");
     }
+    await this.requireSessionDestination(session, userId);
 
     const seenParts = new Set<number>();
     for (const part of input.completedParts) {
@@ -394,6 +435,11 @@ export class ResourceService {
         throw new ApiError(400, `Missing or invalid ETag for part ${part.partNumber}`, [], "MISSING_ETAG");
       }
     }
+    if (seenParts.size !== session.totalParts) throw new ApiError(400, "Every upload part is required", [], "MISSING_UPLOAD_PARTS");
+
+    const claim = await UploadSession.updateOne({ _id: session._id, userId, status: { $in: writableSessionStatuses }, expiresAt: { $gt: new Date() } },
+      { $set: { status: "COMPLETING" } });
+    if (!claim.modifiedCount) throw new ApiError(409, "Upload can no longer be finalized", [], "SESSION_INACTIVE");
 
     const { fileUrl, contentHash } = await this.storage.completeMultipartUpload(
       session.s3Key,
@@ -401,32 +447,25 @@ export class ResourceService {
       input.completedParts
     );
 
+    try {
+      if (session.expiresAt <= new Date()) throw new ApiError(400, "Upload session has expired", [], "SESSION_EXPIRED");
+      await this.recheckContribution(session.communityId?.toString(), userId);
+    } catch (error) {
+      await this.removeFinalizedUpload(session, fileUrl);
+      session.status = "ABORTED";
+      await session.save();
+      throw error;
+    }
+
     if (contentHash) {
       const existing = await this.resources.findByContentHash(contentHash);
       if (existing) {
-        await this.storage.delete(session.s3Key).catch(() => {});
+        await this.removeFinalizedUpload(session, fileUrl);
         session.status = "ABORTED";
         await session.save();
-        throw new ApiError(
-          409,
-          "A resource with identical file content already exists in the Academic Vault",
-          [],
-          "DUPLICATE_RESOURCE",
-          {
-            existingResource: {
-              id: existing.id,
-              title: existing.title,
-              fileName: existing.fileName,
-              fileUrl: existing.fileUrl
-            }
-          }
-        );
+        throw await this.duplicateResource(userId, existing);
       }
     }
-
-    session.completedParts = input.completedParts;
-    session.status = "COMPLETED";
-    await session.save();
 
     const extMatch = (session.fileName || "").match(/\.([a-zA-Z0-9]+)$/);
     const ext = extMatch && extMatch[1] ? extMatch[1].toLowerCase() : "";
@@ -451,6 +490,9 @@ export class ResourceService {
         visibility: session.visibility as any,
         contentHash
       });
+      session.completedParts = input.completedParts;
+      session.status = "COMPLETED";
+      await session.save();
 
       // Background preview pre-conversion for Office documents to eliminate cold-start delay
       if (["pptx", "ppt", "docx", "doc"].includes(ext)) {
@@ -466,25 +508,18 @@ export class ResourceService {
       return this.resources.findById(resource.id);
     } catch (err: any) {
       if (err?.code === 11000 && contentHash) {
-        await this.storage.delete(session.s3Key).catch(() => {});
-        const existing = await this.resources.findByContentHash(contentHash);
-        throw new ApiError(
-          409,
-          "A resource with identical file content already exists in the Academic Vault",
-          [],
-          "DUPLICATE_RESOURCE",
-          {
-            existingResource: {
-              id: existing?.id,
-              title: existing?.title,
-              fileName: existing?.fileName,
-              fileUrl: existing?.fileUrl
-            }
-          }
-        );
+        await this.removeFinalizedUpload(session, fileUrl);
+        session.status = "ABORTED";
+        await session.save();
+        throw await this.duplicateResource(userId, await this.resources.findByContentHash(contentHash));
       }
       throw err;
     }
+  }
+
+  private async removeFinalizedUpload(session: UploadSessionDocument, fileUrl: string) {
+    if (this.storage.isCloudActive()) await this.storage.deleteCloudObject(fileUrl).catch(() => {});
+    else await this.storage.delete(session.s3Key).catch(() => {});
   }
 
   async abortUpload(sessionId: string, userId: string) {
@@ -496,10 +531,11 @@ export class ResourceService {
     if (session.status === "COMPLETED" || session.status === "ABORTED") {
       return;
     }
+    const claim = await UploadSession.updateOne({ _id: session._id, userId, status: { $in: writableSessionStatuses } },
+      { $set: { status: "ABORTED" } });
+    if (!claim.modifiedCount) throw new ApiError(409, "Upload is being finalized", [], "SESSION_INACTIVE");
 
     await this.storage.abortMultipartUpload(session.s3Key, session.uploadId);
-    session.status = "ABORTED";
-    await session.save();
   }
 
   async getDownloadUrl(resourceId: string, userId: string) {
@@ -508,13 +544,7 @@ export class ResourceService {
       throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
     }
 
-    if (resource.communityId && resource.visibility !== "PUBLIC") {
-      const commIdStr = (resource.communityId as any)._id ? (resource.communityId as any)._id.toString() : resource.communityId.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        await this.requireMembership(commIdStr, userId);
-      }
-    }
+    await this.requireReadAccess(resource, userId);
 
     await this.resources.incrementDownloadCount(resourceId);
 
@@ -523,8 +553,8 @@ export class ResourceService {
       resource.fileName
     );
 
-    const expiresAtSeconds = this.storage.isCloudActive() ? 3600 : 0;
-    return { downloadUrl, expiresAtSeconds };
+    const expiresAtSeconds = resourceUploadKey(downloadUrl) ? RESOURCE_FILE_LINK_TTL : this.storage.isCloudActive() ? 3600 : 0;
+    return { downloadUrl: signResourceFile(downloadUrl, resource.id, userId), expiresAtSeconds };
   }
 
   async getPreviewUrl(resourceId: string, userId: string) {
@@ -533,13 +563,7 @@ export class ResourceService {
       throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
     }
 
-    if (resource.communityId && resource.visibility !== "PUBLIC") {
-      const commIdStr = (resource.communityId as any)._id ? (resource.communityId as any)._id.toString() : resource.communityId.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        await this.requireMembership(commIdStr, userId);
-      }
-    }
+    await this.requireReadAccess(resource, userId);
 
     const convertedUrl = await previewConverterService.getOrGeneratePreviewUrl(
       resource.id,
@@ -574,7 +598,7 @@ export class ResourceService {
     }
 
     return {
-      previewUrl,
+      previewUrl: signResourceFile(previewUrl, resource.id, userId),
       isConvertedPdf,
       originalFileUrl: resource.fileUrl,
       fileName: resource.fileName,
@@ -593,6 +617,14 @@ export class ResourceService {
     if (session.userId.toString() !== userId) {
       throw new ApiError(403, "Access denied: session belongs to another user", [], "SESSION_FORBIDDEN");
     }
+    if (session.status !== "INITIATED" && session.status !== "IN_PROGRESS") {
+      throw new ApiError(400, "Upload session is inactive", [], "SESSION_INACTIVE");
+    }
+    if (session.expiresAt <= new Date()) throw new ApiError(400, "Upload session has expired", [], "SESSION_EXPIRED");
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > session.totalParts) {
+      throw new ApiError(400, "Invalid part number", [], "INVALID_PART_NUMBER");
+    }
+    await this.requireSessionDestination(session, userId);
     const etag = await this.storage.saveLocalPart(session.uploadId, partNumber, inputStream);
     return etag;
   }
@@ -600,36 +632,24 @@ export class ResourceService {
   async rateResource(resourceId: string, userId: string, rating: number) {
     const resource = await this.resources.findById(resourceId);
     if (!resource) throw new ApiError(404, "Resource not found", [], "RESOURCE_NOT_FOUND");
-    if (resource.communityId) {
-      const commIdStr = resource.communityId._id.toString();
-      const { isVault } = await this.isVaultCommunity(commIdStr);
-      if (!isVault) {
-        await this.requireMembership(commIdStr, userId);
-      }
-    }
+    await this.requireReadAccess(resource, userId);
     const updated = await this.resources.addRating(resourceId, rating);
     return updated;
   }
 
-  private async requireMembership(communityId: string, userId: string) {
-    let resolvedId = communityId;
-    if (!isValidObjectId(communityId)) {
-      const community = await communityRepository.findBySlug(communityId);
-      if (community) {
-        resolvedId = community._id.toString();
-      } else {
-        throw new ApiError(404, "Community not found", [], "COMMUNITY_NOT_FOUND");
-      }
-    }
+  private async requireSessionDestination(session: UploadSessionDocument, userId: string) {
+    if (session.communityId) await this.contributionDestination(session.communityId.toString(), userId);
+  }
 
-    const membership = await this.members.findMembership(resolvedId, userId);
+  private async requireMembership(communityId: string, userId: string) {
+    const membership = await this.members.findMembership(communityId, userId);
     if (!membership || !isActiveMember(membership.status)) {
       if (membership && isRestrictedMember(membership.status)) {
         throw new ApiError(403, `Access restricted (${membership.status})`, [], "MEMBERSHIP_RESTRICTED");
       }
       throw new ApiError(403, "Active community membership is required", [], "RESOURCE_MEMBERSHIP_REQUIRED");
     }
-    return { membership, resolvedId };
+    return membership;
   }
 }
 

@@ -6,6 +6,8 @@ import { Community } from "../src/models/community.model.js";
 import { CommunityMember } from "../src/models/community-member.model.js";
 import { CommunityGroup } from "../src/models/community-group.model.js";
 import { User } from "../src/models/user.model.js";
+import { streamService } from "../src/services/stream.service.js";
+import { vi } from "vitest";
 
 let mongo: MongoMemoryServer;
 
@@ -28,6 +30,12 @@ const member = {
 };
 
 beforeAll(async () => {
+  // Exercise the real provisioning and membership workflows with an offline SDK boundary.
+  const channel = { create: vi.fn().mockResolvedValue({}), addMembers: vi.fn().mockResolvedValue({}) };
+  vi.spyOn(streamService, "isConfigured").mockReturnValue(true);
+  vi.spyOn(streamService, "getClient").mockReturnValue({
+    channel: vi.fn(() => channel)
+  } as unknown as ReturnType<typeof streamService.getClient>);
   mongo = await MongoMemoryServer.create({
     instance: { launchTimeout: 120000 }
   });
@@ -44,6 +52,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   await disconnectDatabase();
   if (mongo) {
     await mongo.stop();
@@ -153,7 +162,7 @@ describe("communities API", () => {
 
     const initialGroups = initialGroupsRes.body.data;
     expect(initialGroups.map((group: { name: string }) => group.name)).toEqual([
-      "announcements",
+      "Announcements",
       "general",
       "introductions",
       "resources"

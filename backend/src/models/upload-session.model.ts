@@ -5,7 +5,7 @@ export interface IPartInfo {
   etag: string;
 }
 
-export type SessionStatus = "INITIATED" | "IN_PROGRESS" | "COMPLETED" | "ABORTED";
+export type SessionStatus = "INITIATED" | "IN_PROGRESS" | "COMPLETING" | "COMPLETED" | "ABORTED";
 
 export interface IUploadSession {
   s3Key: string;
@@ -62,7 +62,7 @@ const uploadSessionSchema = new Schema<IUploadSession, UploadSessionModel>(
     completedParts: { type: [partInfoSchema], default: [] },
     status: {
       type: String,
-      enum: ["INITIATED", "IN_PROGRESS", "COMPLETED", "ABORTED"],
+      enum: ["INITIATED", "IN_PROGRESS", "COMPLETING", "COMPLETED", "ABORTED"],
       default: "INITIATED"
     },
     expiresAt: {

@@ -11,6 +11,7 @@ import { Community, type IChannel } from "../models/community.model.js";
 import { CommunityMember } from "../models/community-member.model.js";
 import { CommunityGroup } from "../models/community-group.model.js";
 import { GROUP_STATUS } from "../constants/community-group.js";
+import { isPrivateCommunity } from "../constants/community.js";
 import { isActiveMember, ACTIVE_MEMBERSHIP_STATUSES } from "../constants/community-membership.js";
 import { User } from "../models/user.model.js";
 import { blockService } from "./block.service.js";
@@ -76,16 +77,11 @@ export class StreamService {
   public async isChannelMember(channelId: string, userId: string): Promise<boolean> {
     if (!channelId || !userId) throw new Error("A Stream channel and user are required for membership checks");
     if (!this.isConfigured()) throw new Error("Stream Chat is not configured for membership checks");
-    try {
-      const channel = this.getClient().channel("messaging", channelId);
-      const state = await channel.query({ state: true, watch: false });
-      const streamUserId = toStreamUserId(fromStreamUserId(userId));
-      return Boolean(state.members?.some((member) => member.user_id === streamUserId));
-    } catch (error) {
-      // Membership checks are used before access revocation as well as grants.
-      // Treat provider lookup failure as unknown, never as proof of no access.
-      throw error;
-    }
+    // A provider lookup failure propagates to callers as unknown membership.
+    const channel = this.getClient().channel("messaging", channelId);
+    const state = await channel.query({ state: true, watch: false });
+    const streamUserId = toStreamUserId(fromStreamUserId(userId));
+    return Boolean(state.members?.some((member) => member.user_id === streamUserId));
   }
 
   /** Create the one persistent Stream conversation attached to a Study Meeting Room. */
@@ -337,7 +333,7 @@ export class StreamService {
       throw new ApiError(403, `Access restricted (${membership.status})`, [], "MEMBERSHIP_RESTRICTED");
     }
 
-    if (community.visibility === "private" && (!membership || !isActiveMember(membership.status))) {
+    if (isPrivateCommunity(community.visibility) && (!membership || !isActiveMember(membership.status))) {
       throw new ApiError(403, "Membership required to access this community's channels", [], "MEMBERSHIP_REQUIRED");
     }
 

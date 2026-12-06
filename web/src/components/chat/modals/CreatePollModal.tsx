@@ -3,6 +3,12 @@ import { motion, AnimatePresence } from "framer-motion";
 import { X, Plus, Trash2, BarChart2, Loader2 } from "lucide-react";
 import type { Channel as StreamChannel } from "stream-chat";
 import { useToastStore } from "../../../store/toast.store";
+import {
+  ACADEMIC_MODERATION_REJECTION_NOTICE,
+  isAcademicModerationRejection,
+  isStreamModerationRejection,
+  STREAM_MODERATION_REJECTION_NOTICE
+} from "../../../utils/stream-moderation-response";
 
 interface CreatePollModalProps {
   isOpen: boolean;
@@ -73,7 +79,7 @@ export function CreatePollModal({
     setIsSubmitting(true);
 
     try {
-      await channel.sendMessage({
+      const response = await channel.sendMessage({
         text: `📊 Poll: ${cleanQuestion}`,
         attachments: [
           {
@@ -83,9 +89,16 @@ export function CreatePollModal({
             options: cleanOptions.map((text, idx) => ({ id: `opt_${idx}`, text })),
             allowMultiple,
             isAnonymous
-          } as any
+          } as never
         ]
       });
+
+      if (isStreamModerationRejection(response)) {
+        setError(isAcademicModerationRejection(response)
+          ? ACADEMIC_MODERATION_REJECTION_NOTICE
+          : STREAM_MODERATION_REJECTION_NOTICE);
+        return;
+      }
 
       addToast("Poll posted to channel", "success");
       setQuestion("");
@@ -94,8 +107,8 @@ export function CreatePollModal({
       setAllowMultiple(false);
       setIsAnonymous(false);
       onClose();
-    } catch (err: any) {
-      setError(err?.message || "Failed to create poll");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to create poll");
     } finally {
       setIsSubmitting(false);
     }
@@ -139,7 +152,7 @@ export function CreatePollModal({
           {/* Form */}
           <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-thin">
             {error && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-600 dark:text-rose-400">
+              <div role="alert" aria-live="assertive" className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 text-xs text-rose-600 dark:text-rose-400">
                 {error}
               </div>
             )}

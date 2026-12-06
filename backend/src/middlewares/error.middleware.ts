@@ -4,10 +4,15 @@ import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import { ApiError } from "../utils/api-error.js";
 
-export const errorMiddleware: ErrorRequestHandler = (error, _request, response, _next) => {
+export const errorMiddleware: ErrorRequestHandler = (error, request, response, _next) => {
   let normalized = error;
+  const experimentalChat = /^\/api\/experimental-chat\/v1(?:\/|\?|$)/i.test(request.originalUrl);
 
-  if (error instanceof mongoose.Error.CastError) {
+  if (experimentalChat && error?.type === "entity.parse.failed") {
+    normalized = new ApiError(400, "Invalid request body", [], "INVALID_REQUEST_BODY");
+  } else if (experimentalChat && error?.type === "entity.too.large") {
+    normalized = new ApiError(413, "Request body is too large", [], "REQUEST_BODY_TOO_LARGE");
+  } else if (error instanceof mongoose.Error.CastError) {
     normalized = new ApiError(400, "Invalid resource identifier", [], "INVALID_ID");
   } else if (error?.code === 11000) {
     normalized = new ApiError(409, "A unique field already exists", [], "DUPLICATE_VALUE");
@@ -25,7 +30,7 @@ export const errorMiddleware: ErrorRequestHandler = (error, _request, response, 
     code: normalized instanceof ApiError ? normalized.code : "INTERNAL_SERVER_ERROR",
     errors: normalized instanceof ApiError ? normalized.errors : [],
     ...(normalized instanceof ApiError && normalized.details && { data: normalized.details }),
-    ...(env.NODE_ENV !== "production" && { stack: error?.stack })
+    ...(env.NODE_ENV !== "production" && !experimentalChat && { stack: error?.stack })
   });
 };
 
